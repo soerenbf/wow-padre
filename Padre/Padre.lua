@@ -63,7 +63,7 @@ local function SetChordAttributes(frame)
     for i, key in ipairs(directions) do frame:SetAttribute("direction-" .. i, key) end
 end
 SetChordAttributes(cast)
-for i, key in ipairs(directions) do input:SetAttribute("direction-" .. i, key) end
+SetChordAttributes(input)
 for i, key in ipairs(faces) do input:SetAttribute("face-" .. i, key) end
 for i, prefix in ipairs(prefixes) do input:SetAttribute("prefix-" .. i, prefix) end
 
@@ -186,9 +186,31 @@ ShowSettings = function()
     settingsWindow:Show()
 end
 
+local readPad = [=[
+    local state = GetGamePadState and GetGamePadState()
+    local pad = state and state.buttons
+]=]
+local recoverOverrides = [=[
+    if (inputOwner:GetAttribute("PADLSTICK") or inputOwner:GetAttribute("PADRSTICK")) and pad
+        and pad[inputOwner:GetAttribute("index-PADLSTICK")] == false
+        and pad[inputOwner:GetAttribute("index-PADRSTICK")] == false then
+        inputOwner:SetAttribute("PADLSTICK", false)
+        inputOwner:SetAttribute("PADRSTICK", false)
+        inputOwner:GetFrameRef("held"):ClearBindings()
+        if inputOwner.CallMethod then inputOwner:CallMethod("Record", "recovery", button .. " overrides=off") end
+        return false
+    end
+]=]
+
 input:SetAttribute("_onclick", [=[
     local edge = down and "down" or "up"
-    if button ~= "PADLSTICK" and button ~= "PADRSTICK" then
+    local isStick = button == "PADLSTICK" or button == "PADRSTICK"
+    -- Keep normal stick presses and final releases on the edge-driven path.
+    if not isStick or (not down and self:GetAttribute(button == "PADLSTICK" and "PADRSTICK" or "PADLSTICK")) then
+        local inputOwner = self
+    ]=] .. readPad .. recoverOverrides .. [=[
+    end
+    if not isStick then
         if self.CallMethod then self:CallMethod("Record", "direction", button .. " " .. edge) end
         return
     end
@@ -221,8 +243,6 @@ input:SetAttribute("_onclick", [=[
 -- Physical state, not the direction binding's edges, covers D-pad-first chords.
 local keyDown = "if not down then return false end\n"
 local readChord = [=[
-    local state = GetGamePadState and GetGamePadState()
-    local pad = state and state.buttons
     if not pad then
         if self.CallMethod then self:CallMethod("Record", event, button .. " result=pad-state-unavailable") end
         return false
@@ -390,10 +410,9 @@ local readRaid = [=[
 
 SecureHandlerWrapScript(cast, "OnClick", input, [=[
     self:SetAttribute("type", nil)
-]=] .. keyDown .. [=[
     local inputOwner, event = control, "face"
     if inputOwner:GetAttribute("face-target") ~= self:GetName() then return false end
-]=] .. readChord .. [=[
+]=] .. readPad .. recoverOverrides .. keyDown .. readChord .. [=[
     local unit, spell
     if not result then
         local groupMode = PlayerInGroup and (PlayerInGroup() or "solo")
@@ -473,10 +492,11 @@ StartProbe = function()
     probe.Record, probe.RecordProbe = Record, RecordProbe
     SetChordAttributes(probe)
     SecureHandlerSetFrameRef(probe, "input", input)
-    probe:SetAttribute("_onclick", keyDown .. [=[
+    probe:SetAttribute("_onclick", [=[
+        local inputOwner, event = self:GetFrameRef("input"), "probe"
+    ]=] .. readPad .. recoverOverrides .. keyDown .. [=[
         if not self.CallMethod then return end
         self:CallMethod("Record", "probe-start", button)
-        local inputOwner, event = self:GetFrameRef("input"), "probe"
     ]=] .. readChord .. [=[
         local seat = (directionIndex or 0) + 1
         local detail = format("%s stick=%s direction=%s layer=%s seat=%s", button, stick,

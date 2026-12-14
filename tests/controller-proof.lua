@@ -63,7 +63,10 @@ function CreateFrame(_, name, parent, template)
     function frame:Show() self.shown = true end
     function frame:IsVisible() return self.shown end
     function frame:SetBindingClick(_, key, target, click) temporary[key] = { target, click } end
-    function frame:ClearBindings() temporary = {} end
+    function frame:ClearBindings()
+        assert(self == frames.PadreProofInput.refs.held, "clear only the temporary binding owner")
+        temporary = {}
+    end
     function frame:CallMethod(method, ...) self[method](self, ...) end
     if name then frames[name] = frame end
     return frame
@@ -126,7 +129,7 @@ local function edge(key, down, prefix)
         assert(not frame.attrs.type and not frame.attrs.spell)
         return false
     end
-    input(frame, click, down)
+    return input(frame, click, down)
 end
 
 -- UI saves all 16 shared slots atomically; combat leaves both saved and protected values unchanged.
@@ -278,6 +281,37 @@ edge("PADLSTICK", false)
 assert(not next(temporary) and PadreProofTrace[#PadreProofTrace] == last)
 assert(edge("PADDUP", false) == nil and edge("PAD1", true) == nil)
 
+-- A physical release without its secure click leaves overrides installed until intercepted input.
+combat = true
+SlashCmdList.PADRE("trace on")
+for _, recovery in ipairs({ { "PADDUP", true }, { "PADDUP", false }, { "PAD1", true }, { "PAD1", false }, { "PADRSTICK", false } }) do
+    edge("PADLSTICK", true)
+    edge("PADDUP", true)
+    cast("party1", 2061)
+    edge("PADDUP", false)
+    local key, down = recovery[1], recovery[2]
+    if key == "PADRSTICK" then edge(key, true) end
+    buttons[indexes.PADLSTICK] = false -- Lost L3-up: no dispatch to the input handler.
+    buttons[indexes.PADRSTICK] = nil
+    assert(edge("PAD1", true) == false and next(temporary) and inputFrame.attrs.PADLSTICK)
+    local readState = GetGamePadState
+    GetGamePadState = nil
+    buttons[indexes.PADRSTICK] = false
+    assert(edge("PAD1", true) == false and next(temporary) and inputFrame.attrs.PADLSTICK)
+    GetGamePadState = readState
+    if key == "PADRSTICK" then buttons[indexes.PADRSTICK] = true end
+    assert(edge(key, down) == false, "recovery consumes the intercepted edge without casting")
+    assert(not next(temporary) and not inputFrame.attrs.PADLSTICK and not inputFrame.attrs.PADRSTICK)
+    assert(PadreProofTrace[#PadreProofTrace]:find("recovery " .. key .. " overrides=off", 1, true))
+    assert(edge("PADDUP", false) == nil and edge("PAD1", true) == nil)
+    edge("PADLSTICK", true, "CTRL-SHIFT-")
+    cast("player", 2061)
+    edge("PADLSTICK", false, "CTRL-SHIFT-")
+    assert(not next(temporary))
+end
+SlashCmdList.PADRE("trace off")
+combat = false
+
 -- Trigger-first and modifier changes must reach both stick edges, even without telemetry.
 inputFrame.CallMethod, castFrame.CallMethod = nil, nil
 group = nil
@@ -412,7 +446,8 @@ assert(lastRow():find("probe-start PAD1", 1, true) and not (probe.attrs.type or 
 failure.GetAttribute = getAttribute
 probe.CallMethod = nil
 assert(edge("PAD1", true) == false and not (probe.attrs.type or castFrame.attrs.type))
-edge("PADLSTICK", false)
+buttons[indexes.PADLSTICK] = false
+assert(edge("PAD1", true) == false and not inputFrame.attrs.PADLSTICK)
 assert(not next(temporary) and edge("PAD1", true) == nil)
 
 -- Mock only: restore the cast target and exercise the provisional path against the same live frame refs.
