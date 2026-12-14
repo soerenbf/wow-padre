@@ -8,6 +8,7 @@ local function Record(_, event, detail)
     trace[#trace + 1] = ("%.3f %s %s %s"):format(GetTime(), InCombatLockdown() and "combat" or "peace", event, detail)
 end
 
+local StartProbe
 SLASH_PADRE1 = "/padre"
 SlashCmdList.PADRE = function(message)
     if message == "trace on" then
@@ -17,10 +18,14 @@ SlashCmdList.PADRE = function(message)
     elseif message == "trace off" then
         tracing = false
         print("Padre: recording stopped. /reload saves the trace.")
+    elseif message == "probe on" and StartProbe then
+        StartProbe()
     else
-        print("Padre proof: A only. L3 alone: self. Non-raid party: L3+Up: party1, R3+Up: party2. Other slots are empty.")
+        print("Padre proof: A only. Outside raids: L3 alone selects self; L3 with Up/Right/Down/Left selects party1–party4. R3 has no recipient.")
+        print("Raid casting is disabled pending live verification.")
         print("A layers (base/L2/R2/both): Flash Heal/Renew/Heal/Power Word: Shield (Priest rank 1).")
         print("/padre trace on starts a fresh trace; /padre trace off stops it; /reload saves it.")
+        print("/padre probe on enables the no-cast raid header trace until /reload (out of combat, sticks released).")
     end
 end
 
@@ -48,13 +53,17 @@ local cast = CreateFrame("Button", "PadreProofCast", UIParent, "SecureActionButt
 input:RegisterForClicks("AnyDown", "AnyUp")
 cast:RegisterForClicks("AnyDown", "AnyUp")
 cast:SetAttribute("useOnKeyDown", true)
+-- Enable only after the no-cast probe verifies secure reads and default frame order in Forever.
+cast:SetAttribute("raid-casting-enabled", false)
 input.Record, cast.Record = Record, Record
 SecureHandlerSetFrameRef(input, "held", held)
-for key, index in pairs(indexes) do cast:SetAttribute("index-" .. key, index) end
-for i, key in ipairs(directions) do
-    input:SetAttribute("direction-" .. i, key)
-    cast:SetAttribute("direction-" .. i, key)
+input:SetAttribute("face-target", cast:GetName())
+local function SetChordAttributes(frame)
+    for key, index in pairs(indexes) do frame:SetAttribute("index-" .. key, index) end
+    for i, key in ipairs(directions) do frame:SetAttribute("direction-" .. i, key) end
 end
+SetChordAttributes(cast)
+for i, key in ipairs(directions) do input:SetAttribute("direction-" .. i, key) end
 for i, key in ipairs(faces) do input:SetAttribute("face-" .. i, key) end
 for i, prefix in ipairs(prefixes) do input:SetAttribute("prefix-" .. i, prefix) end
 
@@ -77,13 +86,14 @@ input:SetAttribute("_onclick", [=[
     if wasHeld ~= isHeld then
         local owner = self:GetFrameRef("held")
         if isHeld then
+            local faceTarget = self:GetAttribute("face-target")
             for i = 1, 8 do
                 local prefix = self:GetAttribute("prefix-" .. i)
                 for j = 1, 4 do
                     local direction = self:GetAttribute("direction-" .. j)
                     local face = self:GetAttribute("face-" .. j)
                     owner:SetBindingClick(true, prefix .. direction, "PadreProofInput", direction)
-                    owner:SetBindingClick(true, prefix .. face, "PadreProofCast", face)
+                    owner:SetBindingClick(true, prefix .. face, faceTarget, face)
                 end
             end
         else
@@ -96,12 +106,12 @@ input:SetAttribute("_onclick", [=[
 ]=])
 
 -- Physical state, not the direction binding's edges, covers D-pad-first chords.
-SecureHandlerWrapScript(cast, "OnClick", input, [=[
-    if not down then return false end
+local keyDown = "if not down then return false end\n"
+local readChord = [=[
     local state = GetGamePadState and GetGamePadState()
     local pad = state and state.buttons
     if not pad then
-        if self.CallMethod then self:CallMethod("Record", "face", button .. " result=pad-state-unavailable") end
+        if self.CallMethod then self:CallMethod("Record", event, button .. " result=pad-state-unavailable") end
         return false
     end
 
@@ -112,7 +122,7 @@ SecureHandlerWrapScript(cast, "OnClick", input, [=[
     local stick = l3 and (r3 and "both" or "L3") or (r3 and "R3" or "none")
     local layer = l2 and (r2 and "both" or "L2") or (r2 and "R2" or "base")
     if l2 == nil or r2 == nil then layer = "unknown" end
-    local direction, result
+    local direction, directionIndex, result
     for i = 1, 4 do
         local key = self:GetAttribute("direction-" .. i)
         local pressed = pad[self:GetAttribute("index-" .. key)]
@@ -124,39 +134,170 @@ SecureHandlerWrapScript(cast, "OnClick", input, [=[
                 direction, result = "multiple", "multiple-directions"
                 break
             end
-            direction = key
+            direction, directionIndex = key, i
         end
     end
 
-    local unit, spell
     if l3 == nil or r3 == nil or layer == "unknown" then
         result = "pad-state-unavailable"
     elseif stick == "both" then
         result = "both-sticks"
     elseif stick == "none" then
         result = "no-stick"
-    elseif not control:GetAttribute(l3 and "PADLSTICK" or "PADRSTICK")
-        or control:GetAttribute(l3 and "PADRSTICK" or "PADLSTICK") then
+    elseif not inputOwner:GetAttribute(l3 and "PADLSTICK" or "PADRSTICK")
+        or inputOwner:GetAttribute(l3 and "PADRSTICK" or "PADLSTICK") then
         result = "stick-state-mismatch"
-    elseif not result then
-        -- shortcut: explicit proof tokens, never infer subgroup slots before Group 2.
-        if l3 and not direction then
-            unit = "player"
-        elseif direction == "PADDUP" and PlayerInGroup and PlayerInGroup() == "party" then
-            unit = l3 and "party1" or "party2"
+    end
+]=]
+
+-- A name-filtered header supplies the player's live raid token; restricted code has no UnitIsUnit.
+local function CreateRaidHeader(filter, value)
+    local header = CreateFrame("Frame", nil, UIParent, "SecureRaidGroupHeaderTemplate")
+    header:Hide()
+    header:SetAttribute("showRaid", true)
+    header:SetAttribute(filter, value)
+    header:SetAttribute("sortMethod", "INDEX")
+    header:SetAttribute("unitsPerColumn", 5)
+    header:SetAttribute("template", "SecureFrameTemplate")
+    header:SetAttribute("templateType", "Frame")
+    header:SetAttribute("initialConfigFunction", "self:SetWidth(1) self:SetHeight(1)")
+    -- WoW only refreshes visible headers. No artwork or input surface.
+    header:SetAlpha(0)
+    header:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT")
+    header:Show()
+    return header
+end
+
+local subgroupHeadersReady, selfHeaderReady
+local function PrepareRaidHeaders()
+    if not subgroupHeadersReady then
+        for group = 1, 8 do
+            SecureHandlerSetFrameRef(input, "group" .. group, CreateRaidHeader("groupFilter", tostring(group)))
         end
+        subgroupHeadersReady = true
+    end
+    if not selfHeaderReady then
+        local name = UnitName("player")
+        if not name or name == "" or name == UNKNOWNOBJECT then return end
+        local realm = GetNormalizedRealmName and GetNormalizedRealmName()
+        local names = realm and realm ~= "" and (name .. "," .. name .. "-" .. realm) or name
+        SecureHandlerSetFrameRef(input, "raid-self", CreateRaidHeader("nameList", names))
+        selfHeaderReady = true
+    end
+end
+if cast:GetAttribute("raid-casting-enabled") then PrepareRaidHeaders() end
+
+-- Shared by the action and no-cast probe. Nothing from Record or RecordProbe feeds this snippet.
+local checkRaidToken = [=[
+    local index = type(token) == "string" and tonumber(token:match("^raid([1-9]%d?)$"))
+    local status
+    if not child then status = "no-child-ref"
+    elseif token == nil then status = "empty"
+    elseif not index or index > 40 then status = "invalid-unit"
+    elseif not UnitExists(token) then status = "unit-missing"
+    end
+]=]
+local readRaid = [=[
+    local ownHeader = inputOwner:GetFrameRef("raid-self")
+    if ownHeader and ownHeader:IsVisible() then
+        local child = ownHeader:GetFrameRef("child1")
+        local token = child and child:GetAttribute("unit")
+    ]=] .. checkRaidToken .. [=[
+        local second = ownHeader:GetFrameRef("child2")
+        if not status and (not second or second:GetAttribute("unit") == nil) then selfUnit = token end
+    end
+
+    local own, selfSlot, selfCount, other, populated, incomplete = nil, nil, 0, nil, 0, false
+    for id = 1, 8 do
+        local header = inputOwner:GetFrameRef("group" .. id)
+        if not header or not header:IsVisible() or not header:GetFrameRef("child1") then
+            incomplete = true
+            if snapshot then snapshot = snapshot .. "header-unavailable;" end
+        else
+            local occupied, hasSelf = false, false
+            for i = 1, 5 do
+                local child = header:GetFrameRef("child" .. i)
+                local token = child and child:GetAttribute("unit")
+                if token ~= nil then
+                    occupied = true
+                    if token == selfUnit then
+                        own, selfSlot, selfCount, hasSelf = id, i, selfCount + 1, true
+                    end
+                end
+                if snapshot then
+                ]=] .. checkRaidToken .. [=[
+                    local label = status == "unit-missing" and "!" .. token or status or token
+                    snapshot = snapshot .. label .. ","
+                end
+            end
+            if occupied then
+                populated = populated + 1
+                if not hasSelf then other = id end
+            end
+            if snapshot then snapshot = snapshot .. ";" end
+        end
+    end
+
+    if l3 and not directionIndex then
+        unit = "player"
+    elseif incomplete then
+        result = "header-unavailable"
+    elseif selfCount ~= 1 then
+        result = "own-subgroup-unavailable"
+    elseif populated > 2 then
+        result = "unsupported-layout"
+    elseif l3 then
+        group, slot = own, directionIndex
+        if slot >= selfSlot then slot = slot + 1 end
+    elseif other then
+        group, slot = other, (directionIndex or 0) + 1
+    else
+        result = "other-subgroup-unavailable"
+    end
+    if slot then
+        local child = inputOwner:GetFrameRef("group" .. group):GetFrameRef("child" .. slot)
+        local token = child and child:GetAttribute("unit")
+    ]=] .. checkRaidToken .. [=[
+        if not status or status == "unit-missing" then unit = token end
+        result = status
+    end
+]=]
+
+SecureHandlerWrapScript(cast, "OnClick", input, [=[
+    self:SetAttribute("type", nil)
+]=] .. keyDown .. [=[
+    local inputOwner, event = control, "face"
+    if inputOwner:GetAttribute("face-target") ~= self:GetName() then return false end
+]=] .. readChord .. [=[
+    local unit, spell
+    if not result then
+        local groupMode = PlayerInGroup and (PlayerInGroup() or "solo")
         if button == "PAD1" then spell = self:GetAttribute("proof-spell-" .. layer) end
         if not spell then
             result = "blank-binding"
-        elseif not unit then
-            result = "no-proof-recipient"
-        elseif not UnitExists(unit) then
-            result = "unit-missing"
+        elseif groupMode == "raid" then
+            if self:GetAttribute("raid-casting-enabled") ~= true then
+                result = "raid-casting-disabled"
+            elseif l3 and not directionIndex then
+                unit = "player"
+            else
+                local group, slot, snapshot, selfUnit
+            ]=] .. readRaid .. [=[
+            end
+        elseif groupMode == "solo" or groupMode == "party" then
+            if l3 and not directionIndex then
+                unit = "player"
+            elseif l3 and groupMode == "party" then
+                unit = "party" .. directionIndex
+            end
         else
-            self:SetAttribute("unit", unit)
-            self:SetAttribute("spell", spell)
-            self:SetAttribute("type", "spell")
-            result = "route"
+            result = "group-state-unavailable"
+        end
+        if not result then
+            if not unit then result = "no-recipient"
+            elseif not UnitExists(unit) then result = "unit-missing"
+            else result = "route"
+            end
         end
     end
     if self.CallMethod then
@@ -164,10 +305,76 @@ SecureHandlerWrapScript(cast, "OnClick", input, [=[
             button, stick, direction or "none", layer, unit or "-", spell or "-", result))
     end
     if result ~= "route" then return false end
+    self:SetAttribute("unit", unit)
+    self:SetAttribute("spell", spell)
+    self:SetAttribute("type", "spell")
     return nil, true
 ]=], [=[
     self:SetAttribute("type", nil)
 ]=])
+
+-- Label the secure snapshot for comparison only; UnitIsUnit is not used for routing.
+local function RecordProbe(self, detail, snapshot)
+    if not tracing then return end
+    local rows = {}
+    for row in snapshot:gmatch("[^;]+") do
+        local labels = {}
+        for token in row:gmatch("[^,]+") do
+            local label = token
+            if token:match("^raid%d+$") then
+                if UnitIsUnit(token, "player") then label = label .. "(self)" end
+                label = label .. ":" .. (UnitName(token) or "?")
+            end
+            labels[#labels + 1] = label
+        end
+        rows[#rows + 1] = ("g%d=[%s]"):format(#rows + 1, table.concat(labels, ","))
+    end
+    Record(self, "probe", detail .. " " .. table.concat(rows, " "))
+end
+
+StartProbe = function()
+    if input:GetAttribute("face-target") == "PadreHeaderProbe" then
+        print("Padre: no-cast probe already active until /reload.")
+        return
+    end
+    if InCombatLockdown() or input:GetAttribute("PADLSTICK") or input:GetAttribute("PADRSTICK") then
+        print("Padre: leave combat and release both sticks before enabling the probe.")
+        return
+    end
+
+    -- Deliberately no SecureActionButtonTemplate: even a snippet error has no action to run.
+    local probe = CreateFrame("Button", "PadreHeaderProbe", UIParent, "SecureHandlerClickTemplate")
+    probe:RegisterForClicks("AnyDown", "AnyUp")
+    probe.Record, probe.RecordProbe = Record, RecordProbe
+    SetChordAttributes(probe)
+    SecureHandlerSetFrameRef(probe, "input", input)
+    probe:SetAttribute("_onclick", keyDown .. [=[
+        if not self.CallMethod then return end
+        self:CallMethod("Record", "probe-start", button)
+        local inputOwner, event = self:GetFrameRef("input"), "probe"
+    ]=] .. readChord .. [=[
+        local seat = (directionIndex or 0) + 1
+        local detail = format("%s stick=%s direction=%s layer=%s seat=%s", button, stick,
+            direction or "none", layer, result and "-" or seat)
+        if not result and (not PlayerInGroup or PlayerInGroup() ~= "raid") then result = "not-in-raid" end
+        if result then
+            self:CallMethod("Record", "probe", detail .. " unit=- result=" .. result)
+            return
+        end
+
+        local unit, group, slot, selfUnit, snapshot = nil, nil, nil, nil, ""
+    ]=] .. readRaid .. [=[
+        detail = detail .. format(" group=%s slot=%s unit=%s result=%s self-header=%s",
+            group or "-", slot or "-", unit or "-", result or (unit == "player" and "self" or "read"), selfUnit or "-")
+        self:CallMethod("Record", "probe-read", detail .. " groups=" .. snapshot)
+        self:CallMethod("RecordProbe", detail, snapshot)
+    ]=])
+
+    PrepareRaidHeaders()
+    input:SetAttribute("face-target", probe:GetName())
+    PadreProofTrace, tracing = {}, true
+    print("Padre: no-cast raid header probe active. /reload saves the trace and restores normal mode.")
+end
 
 -- A separate owner lets secure cleanup leave the permanent stick edges alone.
 for _, prefix in ipairs(prefixes) do

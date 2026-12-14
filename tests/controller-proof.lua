@@ -2,7 +2,7 @@
 -- Execute the actual snippets with mocked secure frames; no client or taint simulation.
 local compile = loadstring or load
 local function snippet(args, body)
-    assert(not body:match("function") and not body:match("[{}]"))
+    assert(not body:match("function") and not body:match("[{}]") and not body:match("UnitIsUnit"))
     return assert(compile("return function(" .. args .. ")\n" .. body .. "\nend"))()
 end
 
@@ -13,22 +13,31 @@ C_GamePad = { ButtonBindingToIndex = function(key)
     return indexes[key] - 1
 end }
 function GetGamePadState() return { buttons = buttons } end
-local group, missing = "party", nil
+local group, missing, combat = "party", nil, false
+local selfUnit = "raid3"
 function PlayerInGroup() return group end
 function UnitExists(unit) return unit ~= missing end
+function UnitIsUnit(unit, other) return unit == selfUnit and other == "player" end
+function UnitName(unit) return "Name" .. unit end
+function GetNormalizedRealmName() return "TestRealm" end
 function GetTime() return 1 end
-function InCombatLockdown() return false end
+function InCombatLockdown() return combat end
 format = string.format
 SlashCmdList = {}
 
 local permanent, temporary, frames = {}, {}, {}
-function CreateFrame(_, name)
-    local frame = { attrs = {}, refs = {} }
+function CreateFrame(_, name, _, template)
+    local frame = { attrs = {}, refs = {}, template = template }
     function frame:SetAttribute(key, value) self.attrs[key] = value end
     function frame:GetAttribute(key) return self.attrs[key] end
     function frame:GetFrameRef(key) return self.refs[key] end
     function frame:GetName() return name end
     function frame:RegisterForClicks(...) end
+    function frame:SetAlpha(alpha) self.alpha = alpha end
+    function frame:SetPoint(...) end
+    function frame:Hide() self.shown = false end
+    function frame:Show() self.shown = true end
+    function frame:IsVisible() return self.shown end
     function frame:SetBindingClick(_, key, target, click) temporary[key] = { target, click } end
     function frame:ClearBindings() temporary = {} end
     function frame:CallMethod(method, ...) self[method](self, ...) end
@@ -44,7 +53,8 @@ function SecureHandlerWrapScript(frame, _, owner, before, after)
 end
 
 dofile("Padre/Padre.lua")
-local input = snippet("self, button, down", frames.PadreProofInput.attrs._onclick)
+local inputFrame, castFrame = frames.PadreProofInput, frames.PadreProofCast
+local input = snippet("self, button, down", inputFrame.attrs._onclick)
 local function edge(key, down, prefix)
     if indexes[key] then buttons[indexes[key]] = down end
     local binding = (prefix or "") .. key
@@ -63,10 +73,18 @@ local function edge(key, down, prefix)
         assert(not frame.attrs.type, "successful route left an armed action")
         return unit, spell
     end
+    if frame ~= frames.PadreProofInput then
+        assert(frame.template == "SecureHandlerClickTemplate" and not frame.attrs.type)
+        frame.onClick = frame.onClick or snippet("self, button, down", frame.attrs._onclick)
+        frame.onClick(frame, click, down)
+        assert(not frame.attrs.type and not frame.attrs.spell)
+        return false
+    end
     input(frame, click, down)
 end
 
-assert(not next(temporary) and not PadreProofTrace)
+assert(not next(temporary) and not PadreProofTrace and not frames.PadreHeaderProbe)
+assert(castFrame.attrs["raid-casting-enabled"] == false and not inputFrame.refs.group1)
 assert(edge("PAD1", true) == nil)
 local function cast(unit, spell, prefix)
     local routedUnit, routedSpell = edge("PAD1", true, prefix)
@@ -75,21 +93,34 @@ local function cast(unit, spell, prefix)
 end
 local layers = { { false, false, "", 2061 }, { true, false, "SHIFT-", 139 },
     { false, true, "CTRL-", 2054 }, { true, true, "CTRL-SHIFT-", 17 } }
-for _, chord in ipairs({ { "PADLSTICK", "party1", "player" }, { "PADRSTICK", "party2", false } }) do
-    local stick, recipient, neutral = chord[1], chord[2], chord[3]
-    for _, directionFirst in ipairs({ false, true }) do
-        if directionFirst then edge("PADDUP", true) end
-        edge(stick, true)
-        if not directionFirst then edge("PADDUP", true) end
-        for _, layer in ipairs(layers) do
-            edge("PADLTRIGGER", layer[1]); edge("PADRTRIGGER", layer[2])
-            cast(recipient, layer[4], layer[3])
-        end
-        edge("PADDUP", false, "CTRL-SHIFT-")
-        cast(neutral, neutral and 17 or nil, "CTRL-SHIFT-")
-        edge(stick, false, "CTRL-SHIFT-")
-        assert(not next(temporary))
+local directions = { false, "PADDUP", "PADDRIGHT", "PADDDOWN", "PADDLEFT" }
+local function castLayers(unit)
+    for _, layer in ipairs(layers) do
+        edge("PADLTRIGGER", layer[1]); edge("PADRTRIGGER", layer[2])
+        cast(unit, layer[4], layer[3])
     end
+    edge("PADLTRIGGER", false); edge("PADRTRIGGER", false)
+end
+for _, directionFirst in ipairs({ false, true }) do
+    if directionFirst then edge("PADDUP", true) end
+    edge("PADLSTICK", true)
+    if not directionFirst then edge("PADDUP", true) end
+    castLayers("party1")
+    edge("PADDUP", false)
+    cast("player", 2061)
+    edge("PADLSTICK", false)
+    assert(not next(temporary))
+end
+for _, stick in ipairs({ "PADLSTICK", "PADRSTICK" }) do
+    edge(stick, true)
+    for seat, direction in ipairs(directions) do
+        if direction then edge(direction, true) end
+        if stick == "PADRSTICK" then cast(false)
+        else cast(direction and "party" .. (seat - 1) or "player", 2061)
+        end
+        if direction then edge(direction, false) end
+    end
+    edge(stick, false)
 end
 assert(not PadreProofTrace, "disabled trace must capture nothing")
 
@@ -100,17 +131,28 @@ edge("PADDUP", true)
 edge("PADRSTICK", true)
 cast(false)
 assert(PadreProofTrace[#PadreProofTrace]:match("result=both%-sticks"))
-edge("PADLSTICK", false)
-cast("party2", 2061)
+edge("PADRSTICK", false)
+cast("party1", 2061)
 assert(edge("PAD2", true) == false)
 assert(PadreProofTrace[#PadreProofTrace]:match("result=blank%-binding"))
-missing = "party2"
+missing = "party1"
 cast(false)
 assert(PadreProofTrace[#PadreProofTrace]:match("result=unit%-missing"))
 missing, group = nil, "raid"
-cast(false)
-assert(PadreProofTrace[#PadreProofTrace]:match("result=no%-proof%-recipient"))
+edge("PADDUP", false)
+for _, stick in ipairs({ "PADLSTICK", "PADRSTICK" }) do
+    edge(stick, true)
+    for _, direction in ipairs(directions) do
+        if direction then edge(direction, true) end
+        cast(false)
+        assert(PadreProofTrace[#PadreProofTrace]:find("unit=- spell=2061 result=raid-casting-disabled", 1, true))
+        if direction then edge(direction, false) end
+    end
+    edge(stick, false)
+end
 group = "party"
+edge("PADLSTICK", true)
+edge("PADDUP", true)
 edge("PADDRIGHT", true)
 cast(false)
 assert(PadreProofTrace[#PadreProofTrace]:match("result=multiple%-directions"))
@@ -119,23 +161,232 @@ buttons[indexes.PADDUP] = nil
 cast(false)
 assert(PadreProofTrace[#PadreProofTrace]:match("result=pad%-state%-unavailable"))
 edge("PADDUP", true)
-for _ = 1, 210 do cast("party2", 2061) end
+for _ = 1, 210 do cast("party1", 2061) end
 assert(#PadreProofTrace == 200 and PadreProofTrace[1]:match("result=route"))
 for _, bindings in ipairs({ temporary, permanent }) do
     for key in pairs(bindings) do assert(not key:match("SHOULDER") and not key:match("TRIGGER")) end
 end
 SlashCmdList.PADRE("trace off")
 local last = PadreProofTrace[#PadreProofTrace]
-edge("PADRSTICK", false)
+edge("PADLSTICK", false)
 assert(not next(temporary) and PadreProofTrace[#PadreProofTrace] == last)
 assert(edge("PADDUP", false) == nil and edge("PAD1", true) == nil)
 
 -- Trigger-first and modifier changes must reach both stick edges, even without telemetry.
-frames.PadreProofInput.CallMethod, frames.PadreProofCast.CallMethod = nil, nil
+inputFrame.CallMethod, castFrame.CallMethod = nil, nil
+group = nil
 edge("PADLTRIGGER", true); edge("PADRTRIGGER", true)
 edge("PADLSTICK", true, "CTRL-SHIFT-")
 edge("PADLTRIGGER", false); edge("PADRTRIGGER", false)
 cast("player", 2061)
+edge("PADDUP", true)
+cast(false)
+edge("PADDUP", false)
+local playerInGroup = PlayerInGroup
+PlayerInGroup = nil
+cast(false)
+PlayerInGroup = playerInGroup
 edge("PADLSTICK", false)
 assert(not next(temporary))
-print("controller-proof: passed (mocked bindings, routing, trace)")
+group = "party"
+-- Probe mode has a different, actionless click target, even on a failed secure read.
+combat = true
+SlashCmdList.PADRE("probe on")
+assert(not frames.PadreHeaderProbe)
+combat = false
+edge("PADLSTICK", true)
+SlashCmdList.PADRE("probe on")
+assert(not frames.PadreHeaderProbe)
+cast("player", 2061)
+edge("PADLSTICK", false)
+SlashCmdList.PADRE("probe on")
+local probe = assert(frames.PadreHeaderProbe)
+assert(castFrame.attrs["raid-casting-enabled"] == false)
+local function header(id) return assert(inputFrame.refs[type(id) == "number" and "group" .. id or id]) end
+local function mockSlots(id, ...)
+    local slots = { ... }
+    local h = header(id)
+    for i = 1, 5 do
+        local key = "child" .. i
+        if slots[i] or i == 1 then h.refs[key] = h.refs[key] or CreateFrame("Frame") end
+        if h.refs[key] then h.refs[key].attrs.unit = slots[i] end
+    end
+end
+for id = 1, 8 do
+    local h = header(id)
+    assert(h.template == "SecureRaidGroupHeaderTemplate" and h.shown and h.alpha == 0)
+    assert(h.attrs.groupFilter == tostring(id) and h.attrs.sortMethod == "INDEX" and h.attrs.showRaid)
+    assert(h.attrs.template == "SecureFrameTemplate" and h.attrs.templateType == "Frame")
+    mockSlots(id)
+end
+assert(header("raid-self").attrs.nameList == "Nameplayer,Nameplayer-TestRealm")
+mockSlots("raid-self", selfUnit)
+mockSlots(1, "raid1", "raid4", "raid6", "raid8", "raid10")
+mockSlots(2, "raid2", "raid3", "raid5", "raid7", "raid9")
+local function lastRow() return assert(PadreProofTrace[#PadreProofTrace]) end
+local function probePress(expected, face, prefix)
+    face = face or "PAD1"
+    assert(temporary[(prefix or "") .. face][1] == probe:GetName())
+    assert(edge(face, true, prefix) == false and lastRow():find(expected, 1, true), lastRow())
+    local row = lastRow()
+    assert(edge(face, false, prefix) == false and lastRow() == row)
+    return row
+end
+edge("PADLSTICK", true)
+probePress("result=not-in-raid")
+group = "raid"
+local columns = { { "PADLSTICK", "player", "raid2", "raid5", "raid7", "raid9" },
+    { "PADRSTICK", "raid1", "raid4", "raid6", "raid8", "raid10" } }
+for _, column in ipairs(columns) do
+    edge(column[1], true)
+    for seat, direction in ipairs(directions) do
+        if direction then edge(direction, true) end
+        local row = probePress("unit=" .. column[seat + 1] .. " result=", "PAD" .. ((seat - 1) % 4 + 1))
+        assert(row:find("seat=" .. seat .. " ", 1, true) and row:find("raid3(self):Nameraid3", 1, true))
+        assert(row:find("self-header=raid3", 1, true))
+        if direction then edge(direction, false) end
+    end
+    edge(column[1], false)
+end
+
+mockSlots(1, "raid1", "raid2", "raid6", "raid8", "raid10")
+mockSlots(2, "raid3", "raid4", "raid5", "raid7", "raid9")
+edge("PADLSTICK", true)
+edge("PADDUP", true)
+probePress("group=2 slot=2 unit=raid4 result=read")
+edge("PADDUP", false)
+edge("PADLSTICK", false)
+
+combat = true
+mockSlots(1, "raid3", "raid4", "raid5", "raid7", "raid9")
+mockSlots(2, "raid1", "raid2")
+edge("PADRSTICK", true)
+assert(probePress("group=2 slot=1 unit=raid1 result=read"):find("combat probe", 1, true))
+edge("PADDLEFT", true)
+probePress("group=2 slot=5 unit=- result=empty")
+edge("PADDLEFT", false)
+missing = "raid1"
+probePress("group=2 slot=1 unit=raid1 result=unit-missing")
+missing = nil
+mockSlots(2, "player", "raid2")
+probePress("group=2 slot=1 unit=- result=invalid-unit")
+mockSlots(8, "raid8")
+probePress("result=unsupported-layout")
+edge("PADRSTICK", false)
+mockSlots(2)
+edge("PADRSTICK", true)
+probePress("group=8 slot=1 unit=raid8 result=read")
+edge("PADDUP", true)
+probePress("group=8 slot=2 unit=- result=no-child-ref")
+edge("PADDUP", false)
+edge("PADRSTICK", false)
+mockSlots(8)
+edge("PADRSTICK", true)
+probePress("result=other-subgroup-unavailable")
+header(2).shown = false
+probePress("result=header-unavailable")
+header(2).shown = true
+edge("PADLSTICK", true)
+probePress("result=both-sticks")
+edge("PADRSTICK", false)
+
+-- A late click sent to the old action target is also vetoed in probe mode.
+local route = temporary.PAD1
+castFrame.attrs["raid-casting-enabled"] = true
+probePress("unit=player result=self")
+temporary.PAD1 = { castFrame:GetName(), "PAD1" }
+assert(edge("PAD1", true) == false and not castFrame.attrs.type)
+temporary.PAD1 = route
+local failure = header(1).refs.child1
+local getAttribute = failure.GetAttribute
+failure.GetAttribute = function() error("mocked secure read failed") end
+local ok, err = pcall(edge, "PAD1", true)
+assert(not ok and err:find("mocked secure read failed", 1, true))
+assert(lastRow():find("probe-start PAD1", 1, true) and not (probe.attrs.type or castFrame.attrs.type))
+failure.GetAttribute = getAttribute
+probe.CallMethod = nil
+assert(edge("PAD1", true) == false and not (probe.attrs.type or castFrame.attrs.type))
+edge("PADLSTICK", false)
+assert(not next(temporary) and edge("PAD1", true) == nil)
+
+-- Mock only: restore the cast target and exercise the provisional path against the same live frame refs.
+inputFrame.attrs["face-target"] = castFrame:GetName()
+mockSlots(1, "raid1", "raid4", "raid6", "raid8", "raid10")
+mockSlots(2, "raid2", "raid3", "raid5", "raid7", "raid9")
+for _, column in ipairs(columns) do
+    edge(column[1], true)
+    for seat, direction in ipairs(directions) do
+        if direction then edge(direction, true) end
+        cast(column[seat + 1], 2061)
+        if direction then edge(direction, false) end
+    end
+    edge("PADDUP", true)
+    castLayers(column[3])
+    edge("PADDUP", false)
+    edge(column[1], false)
+end
+
+-- WoW can refresh the children/move self while the buttons and bindings stay the same.
+mockSlots(1, "raid1", "raid2", "raid3")
+mockSlots(2, "raid4", "raid5")
+edge("PADLSTICK", true)
+edge("PADDUP", true)
+cast("raid1", 2061)
+edge("PADDUP", false)
+edge("PADDRIGHT", true)
+cast("raid2", 2061)
+edge("PADDRIGHT", false)
+edge("PADDDOWN", true)
+cast(false) -- trailing own slot after excluding self
+edge("PADDDOWN", false)
+edge("PADLSTICK", false)
+edge("PADRSTICK", true)
+cast("raid4", 2061)
+mockSlots(2, "raid41", "raid5")
+cast(false) -- malformed raid token, even if the mock says it exists
+edge("PADDUP", true)
+cast("raid5", 2061) -- another slot remains usable
+edge("PADDUP", false)
+mockSlots(2, "raid4", "raid5")
+missing = "raid4"
+cast(false)
+missing = nil
+mockSlots(2)
+cast(false) -- no other populated subgroup
+mockSlots(8, "raid8")
+cast("raid8", 2061)
+edge("PADDUP", true)
+cast(false) -- missing child ref in a short subgroup
+edge("PADDUP", false)
+mockSlots(2, "raid4")
+cast(false) -- two possible other subgroups
+mockSlots(8)
+header(2).shown = false
+cast(false)
+header(2).shown = true
+mockSlots("raid-self", "raid3", "raid4")
+cast(false) -- ambiguous self header
+mockSlots("raid-self", "raid3")
+mockSlots(2, "raid3", "raid4")
+cast(false) -- self cannot occur in two subgroup headers
+mockSlots(2, "raid4")
+cast("raid4", 2061)
+castFrame.attrs["raid-casting-enabled"] = false
+cast(false) -- a valid subgroup slot is still disabled with initialized headers
+castFrame.attrs["raid-casting-enabled"] = true
+edge("PADRSTICK", false)
+assert(not next(temporary))
+
+-- Header availability does not affect the explicitly selected self route after enabling the gate.
+mockSlots("raid-self")
+edge("PADLSTICK", true)
+cast("player", 2061)
+edge("PADDUP", true)
+cast(false)
+edge("PADDUP", false)
+castFrame.attrs["raid-casting-enabled"] = false
+cast(false) -- even neutral L3 is gated in a raid
+edge("PADLSTICK", false)
+assert(not next(temporary))
+
+print("controller-proof: passed (mocked Group 1 routing, default-off raid casting, secure subgroup slots, no-cast probe)")
