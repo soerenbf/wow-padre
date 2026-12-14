@@ -1,6 +1,6 @@
 ## Interface: 16001, 16002, 16003, 16100, 16101, 16200
 ## Title: Padre
-## Notes: Secure controller casting proof for WoW: Forever.
-## SavedVariables: PadreProofTrace
+## Notes: Secure controller click-casting for WoW: Forever.
+## SavedVariables: PadreProofTrace, PadreSettings
 
 Padre.lua

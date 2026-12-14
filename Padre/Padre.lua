@@ -8,7 +8,7 @@ local function Record(_, event, detail)
     trace[#trace + 1] = ("%.3f %s %s %s"):format(GetTime(), InCombatLockdown() and "combat" or "peace", event, detail)
 end
 
-local StartProbe
+local StartProbe, ShowSettings
 SLASH_PADRE1 = "/padre"
 SlashCmdList.PADRE = function(message)
     if message == "trace on" then
@@ -20,12 +20,12 @@ SlashCmdList.PADRE = function(message)
         print("Padre: recording stopped. /reload saves the trace.")
     elseif message == "probe on" and StartProbe then
         StartProbe()
+    elseif message == "" or message == "settings" then
+        if ShowSettings then ShowSettings() end
     else
-        print("Padre proof: A only. Outside raids: L3 alone selects self; L3 with Up/Right/Down/Left selects party1–party4. R3 has no recipient.")
-        print("Raid casting is disabled pending live verification.")
-        print("A layers (base/L2/R2/both): Flash Heal/Renew/Heal/Power Word: Shield (Priest rank 1).")
-        print("/padre trace on starts a fresh trace; /padre trace off stops it; /reload saves it.")
-        print("/padre probe on enables the no-cast raid header trace until /reload (out of combat, sticks released).")
+        print("Padre: /padre opens spell settings. Raid casting remains disabled pending live verification.")
+        print("/padre trace on|off controls routing trace; /reload saves it.")
+        print("/padre probe on enables the separate no-cast raid header trace until /reload.")
     end
 end
 
@@ -67,11 +67,105 @@ for i, key in ipairs(directions) do input:SetAttribute("direction-" .. i, key) e
 for i, key in ipairs(faces) do input:SetAttribute("face-" .. i, key) end
 for i, prefix in ipairs(prefixes) do input:SetAttribute("prefix-" .. i, prefix) end
 
--- shortcut: fixed Priest rank-1 IDs on A only, replaced by Group 3 settings.
-cast:SetAttribute("proof-spell-base", 2061) -- Flash Heal
-cast:SetAttribute("proof-spell-L2", 139) -- Renew
-cast:SetAttribute("proof-spell-R2", 2054) -- Heal
-cast:SetAttribute("proof-spell-both", 17) -- Power Word: Shield
+local layers = { "base", "L2", "R2", "both" }
+local function ApplySettings(settings)
+    if InCombatLockdown() then return false end
+    for _, face in ipairs(faces) do
+        for _, layer in ipairs(layers) do
+            local value = type(settings[face]) == "table" and settings[face][layer] or nil
+            if type(value) ~= "string" and type(value) ~= "number" then value = nil end
+            cast:SetAttribute("spell-" .. face .. "-" .. layer, value ~= "" and value or nil)
+        end
+    end
+    return true
+end
+
+local events = CreateFrame("Frame")
+events:RegisterEvent("PLAYER_LOGIN")
+events:RegisterEvent("PLAYER_REGEN_ENABLED")
+events:SetScript("OnEvent", function()
+    if type(PadreSettings) ~= "table" then PadreSettings = {} end
+    ApplySettings(PadreSettings)
+end)
+
+local settingsWindow
+ShowSettings = function()
+    if not settingsWindow then
+        local window = CreateFrame("Frame", "PadreSettingsWindow", UIParent, "BackdropTemplate")
+        settingsWindow = window
+        window:SetSize(700, 340)
+        window:SetPoint("CENTER")
+        window:SetFrameStrata("DIALOG")
+        window:SetBackdrop({ bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background", edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border", edgeSize = 32, insets = { left = 8, right = 8, top = 8, bottom = 8 } })
+        window:SetMovable(true)
+        window:EnableMouse(true)
+        window:RegisterForDrag("LeftButton")
+        window:SetScript("OnDragStart", window.StartMoving)
+        window:SetScript("OnDragStop", window.StopMovingOrSizing)
+        local title = window:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+        title:SetPoint("TOP", 0, -20)
+        title:SetText("Padre spell bindings")
+        local help = window:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        help:SetPoint("TOP", 0, -48)
+        help:SetText("Spell name or ID; blank disables binding. Shared by L3 and R3. Save outside combat.")
+        window.boxes = {}
+        for column, layer in ipairs(layers) do
+            local label = window:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            label:SetPoint("TOPLEFT", 95 + (column - 1) * 145, -78)
+            label:SetText(({ "Base", "L2", "R2", "L2 + R2" })[column])
+        end
+        for row, face in ipairs(faces) do
+            local label = window:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            label:SetPoint("TOPLEFT", 40, -110 - (row - 1) * 40)
+            label:SetText(({ "A", "B", "X", "Y" })[row])
+            window.boxes[face] = {}
+            for column, layer in ipairs(layers) do
+                local box = CreateFrame("EditBox", nil, window, "InputBoxTemplate")
+                box:SetSize(125, 24)
+                box:SetPoint("TOPLEFT", 95 + (column - 1) * 145, -104 - (row - 1) * 40)
+                box:SetAutoFocus(false)
+                box:SetScript("OnEscapePressed", box.ClearFocus)
+                box:SetScript("OnEnterPressed", box.ClearFocus)
+                window.boxes[face][layer] = box
+            end
+        end
+        local save = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+        save:SetSize(110, 24)
+        save:SetPoint("BOTTOM", -65, 24)
+        save:SetText("Save")
+        save:SetScript("OnClick", function()
+            if InCombatLockdown() then
+                print("Padre: settings not saved; leave combat first.")
+                return
+            end
+            local settings = {}
+            for _, face in ipairs(faces) do
+                settings[face] = {}
+                for _, layer in ipairs(layers) do
+                    local text = window.boxes[face][layer]:GetText():match("^%s*(.-)%s*$")
+                    if text ~= "" then settings[face][layer] = tonumber(text) or text end
+                end
+            end
+            if ApplySettings(settings) then
+                PadreSettings = settings
+                window:Hide()
+                print("Padre: spell bindings saved.")
+            end
+        end)
+        local cancel = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+        cancel:SetSize(110, 24)
+        cancel:SetPoint("BOTTOM", 65, 24)
+        cancel:SetText("Cancel")
+        cancel:SetScript("OnClick", function() window:Hide() end)
+    end
+    for _, face in ipairs(faces) do
+        for _, layer in ipairs(layers) do
+            local value = type(PadreSettings) == "table" and type(PadreSettings[face]) == "table" and PadreSettings[face][layer]
+            settingsWindow.boxes[face][layer]:SetText(value and tostring(value) or "")
+        end
+    end
+    settingsWindow:Show()
+end
 
 input:SetAttribute("_onclick", [=[
     local edge = down and "down" or "up"
@@ -272,7 +366,7 @@ SecureHandlerWrapScript(cast, "OnClick", input, [=[
     local unit, spell
     if not result then
         local groupMode = PlayerInGroup and (PlayerInGroup() or "solo")
-        if button == "PAD1" then spell = self:GetAttribute("proof-spell-" .. layer) end
+        spell = self:GetAttribute("spell-" .. button .. "-" .. layer)
         if not spell then
             result = "blank-binding"
         elseif groupMode == "raid" then

@@ -25,14 +25,28 @@ function InCombatLockdown() return combat end
 format = string.format
 SlashCmdList = {}
 
-local permanent, temporary, frames = {}, {}, {}
-function CreateFrame(_, name, _, template)
-    local frame = { attrs = {}, refs = {}, template = template }
+local permanent, temporary, frames, allFrames = {}, {}, {}, {}
+function CreateFrame(_, name, parent, template)
+    local frame = { attrs = {}, refs = {}, template = template, parent = parent, scripts = {} }
+    allFrames[#allFrames + 1] = frame
     function frame:SetAttribute(key, value) self.attrs[key] = value end
     function frame:GetAttribute(key) return self.attrs[key] end
     function frame:GetFrameRef(key) return self.refs[key] end
     function frame:GetName() return name end
     function frame:RegisterForClicks(...) end
+    function frame:RegisterEvent(event) self.events = self.events or {}; self.events[event] = true end
+    function frame:SetScript(event, handler) self.scripts[event] = handler end
+    function frame:SetSize(...) end
+    function frame:SetFrameStrata(...) end
+    function frame:SetBackdrop(...) end
+    function frame:SetMovable(...) end
+    function frame:EnableMouse(...) end
+    function frame:RegisterForDrag(...) end
+    function frame:SetAutoFocus(...) end
+    function frame:ClearFocus() end
+    function frame:SetText(text) self.text = text end
+    function frame:GetText() return self.text or "" end
+    function frame:CreateFontString() return CreateFrame("FontString") end
     function frame:SetAlpha(alpha) self.alpha = alpha end
     function frame:SetPoint(...) end
     function frame:Hide() self.shown = false end
@@ -54,6 +68,18 @@ end
 
 dofile("Padre/Padre.lua")
 local inputFrame, castFrame = frames.PadreProofInput, frames.PadreProofCast
+local events
+for _, frame in ipairs(allFrames) do if frame.events and frame.events.PLAYER_LOGIN then events = frame end end
+assert(events)
+events.scripts.OnEvent(events, "PLAYER_LOGIN")
+assert(type(PadreSettings) == "table")
+for _, face in ipairs({ "PAD1", "PAD2", "PAD3", "PAD4" }) do
+    for _, layer in ipairs({ "base", "L2", "R2", "both" }) do
+        assert(castFrame.attrs["spell-" .. face .. "-" .. layer] == nil)
+    end
+end
+PadreSettings = { PAD1 = { base = 2061, L2 = 139, R2 = 2054, both = 17 } }
+events.scripts.OnEvent(events, "PLAYER_LOGIN")
 local input = snippet("self, button, down", inputFrame.attrs._onclick)
 local function edge(key, down, prefix)
     if indexes[key] then buttons[indexes[key]] = down end
@@ -82,6 +108,46 @@ local function edge(key, down, prefix)
     end
     input(frame, click, down)
 end
+
+-- UI saves all 16 shared slots atomically; combat leaves both saved and protected values unchanged.
+SlashCmdList.PADRE("")
+local window = assert(frames.PadreSettingsWindow)
+local save
+for _, frame in ipairs(allFrames) do if frame.parent == window and frame.text == "Save" then save = frame end end
+assert(save)
+local names = { "PAD1", "PAD2", "PAD3", "PAD4" }
+local layerNames = { "base", "L2", "R2", "both" }
+for i, face in ipairs(names) do
+    for j, layer in ipairs(layerNames) do window.boxes[face][layer]:SetText(tostring(1000 + i * 10 + j)) end
+end
+combat = true
+save.scripts.OnClick()
+assert(PadreSettings.PAD1.base == 2061 and castFrame.attrs["spell-PAD1-base"] == 2061)
+combat = false
+save.scripts.OnClick()
+for i, face in ipairs(names) do
+    for j, layer in ipairs(layerNames) do
+        local value = 1000 + i * 10 + j
+        assert(PadreSettings[face][layer] == value and castFrame.attrs["spell-" .. face .. "-" .. layer] == value)
+    end
+end
+-- Clearing a field persists a blank and clears its protected attribute.
+SlashCmdList.PADRE("settings")
+assert(window.boxes.PAD4.both:GetText() == "1044")
+window.boxes.PAD4.both:SetText("  ")
+save.scripts.OnClick()
+assert(PadreSettings.PAD4.both == nil and castFrame.attrs["spell-PAD4-both"] == nil)
+-- Reload-style application replaces stale protected values, including cleared slots.
+castFrame.attrs["spell-PAD4-both"] = 1044
+combat = true
+events.scripts.OnEvent(events, "PLAYER_LOGIN")
+assert(castFrame.attrs["spell-PAD4-both"] == 1044)
+combat = false
+events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
+assert(castFrame.attrs["spell-PAD4-both"] == nil)
+PadreSettings = { PAD1 = { base = 2061, L2 = 139, R2 = 2054, both = 17 } }
+events.scripts.OnEvent(events, "PLAYER_LOGIN")
+assert(not castFrame.attrs["spell-PAD2-base"])
 
 assert(not next(temporary) and not PadreProofTrace and not frames.PadreHeaderProbe)
 assert(castFrame.attrs["raid-casting-enabled"] == false and not inputFrame.refs.group1)
@@ -325,6 +391,32 @@ for _, column in ipairs(columns) do
     edge("PADDUP", false)
     edge(column[1], false)
 end
+
+-- Every face/layer resolves identically on either stick; blank never falls back.
+combat = false
+PadreSettings = {}
+for i, face in ipairs(names) do
+    PadreSettings[face] = {}
+    for j, layer in ipairs(layerNames) do PadreSettings[face][layer] = 1000 + i * 10 + j end
+end
+PadreSettings.PAD4.both = nil
+events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
+for _, column in ipairs(columns) do
+    edge(column[1], true)
+    for i, face in ipairs(names) do
+        for j, layer in ipairs(layers) do
+            edge("PADLTRIGGER", layer[1]); edge("PADRTRIGGER", layer[2])
+            local unit, spell = edge(face, true, layer[3])
+            if i == 4 and j == 4 then assert(unit == false and spell == nil)
+            else assert(unit == column[2] and spell == 1000 + i * 10 + j) end
+            assert(edge(face, false, layer[3]) == false)
+        end
+    end
+    edge("PADLTRIGGER", false); edge("PADRTRIGGER", false)
+    edge(column[1], false)
+end
+PadreSettings = { PAD1 = { base = 2061, L2 = 139, R2 = 2054, both = 17 } }
+events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
 
 -- WoW can refresh the children/move self while the buttons and bindings stay the same.
 mockSlots(1, "raid1", "raid2", "raid3")
