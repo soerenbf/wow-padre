@@ -53,6 +53,8 @@ function CreateFrame(_, name, parent, template)
     function frame:SetAutoFocus(...) end
     function frame:ClearFocus() end
     function frame:SetText(text) self.text = text end
+    function frame:SetChecked(value) self.checked = value end
+    function frame:GetChecked() return self.checked end
     function frame:GetText() return self.text or "" end
     function frame:CreateFontString() return CreateFrame("FontString") end
     function frame:SetAlpha(alpha) self.alpha = alpha end
@@ -130,6 +132,25 @@ end
 -- UI saves all 16 shared slots atomically; combat leaves both saved and protected values unchanged.
 SlashCmdList.PADRE("")
 local window = assert(frames.PadreSettingsWindow)
+local dropField = window.boxes.PAD1.base
+local cursorKind, cleared = "item", false
+function GetCursorInfo() return cursorKind, 4, "spell", 2061 end
+C_Spell = { GetSpellName = function(id)
+    assert(id == 2061, "resolve the dropped spell ID, not the book slot")
+    return "Flash Heal"
+end }
+function ClearCursor() cleared = true end
+local previous = dropField:GetText()
+dropField.scripts.OnReceiveDrag(dropField)
+assert(dropField:GetText() == previous and not cleared)
+cursorKind = "spell"
+dropField.scripts.OnReceiveDrag(dropField)
+assert(dropField:GetText() == "Flash Heal" and cleared, "save the unranked name")
+C_Spell = nil
+window.highestRank:SetChecked(false)
+cleared = false
+dropField.scripts.OnReceiveDrag(dropField)
+assert(dropField:GetText() == "2061" and cleared, "unchecked drop stores the exact rank ID")
 local save
 for _, frame in ipairs(allFrames) do if frame.parent == window and frame.text == "Save" then save = frame end end
 assert(save)
@@ -152,6 +173,7 @@ end
 -- Clearing a field persists a blank and clears its protected attribute.
 SlashCmdList.PADRE("settings")
 assert(window.boxes.PAD4.both:GetText() == "1044")
+assert(PadreSettings.highestRankOnDrop == false and not window.highestRank:GetChecked())
 window.boxes.PAD4.both:SetText("  ")
 save.scripts.OnClick()
 assert(PadreSettings.PAD4.both == nil and castFrame.attrs["spell-PAD4-both"] == nil)

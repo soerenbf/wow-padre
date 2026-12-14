@@ -80,6 +80,24 @@ local function ApplySettings(settings)
     return true
 end
 
+local function ReceiveSpell(box, highestRank)
+    local kind, id, bookType, spellID = GetCursorInfo()
+    if kind ~= "spell" then return end
+    -- With a spellbook payload, the second value is a book slot, not a spell ID.
+    id = spellID or (not bookType and id)
+    if type(id) ~= "number" or id <= 0 then return end
+    local value = tostring(id)
+    if highestRank then
+        local name = C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(id)
+        if not name and GetSpellInfo then name = GetSpellInfo(id) end
+        if not name or name == "" then return end
+        value = name
+    end
+    box:SetText(value)
+    box:ClearFocus()
+    ClearCursor()
+end
+
 local settingsWindow
 ShowSettings = function()
     if not settingsWindow then
@@ -100,6 +118,13 @@ ShowSettings = function()
         local help = window:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         help:SetPoint("TOP", 0, -48)
         help:SetText("Spell name or ID; blank disables binding. Shared by L3 and R3. Save outside combat.")
+        local highestRank = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
+        highestRank:SetSize(24, 24)
+        highestRank:SetPoint("BOTTOMLEFT", 40, 62)
+        local rankLabel = window:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        rankLabel:SetPoint("LEFT", highestRank, "RIGHT", 4, 0)
+        rankLabel:SetText("Use highest known rank for dropped spells (unchecked: exact rank)")
+        window.highestRank = highestRank
         window.boxes = {}
         for column, layer in ipairs(layers) do
             local label = window:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -116,6 +141,7 @@ ShowSettings = function()
                 box:SetSize(125, 24)
                 box:SetPoint("TOPLEFT", 95 + (column - 1) * 145, -104 - (row - 1) * 40)
                 box:SetAutoFocus(false)
+                box:SetScript("OnReceiveDrag", function(self) ReceiveSpell(self, highestRank:GetChecked()) end)
                 box:SetScript("OnEscapePressed", box.ClearFocus)
                 box:SetScript("OnEnterPressed", box.ClearFocus)
                 window.boxes[face][layer] = box
@@ -130,7 +156,7 @@ ShowSettings = function()
                 print("Padre: settings not saved; leave combat first.")
                 return
             end
-            local settings = {}
+            local settings = { highestRankOnDrop = not not highestRank:GetChecked() }
             for _, face in ipairs(faces) do
                 settings[face] = {}
                 for _, layer in ipairs(layers) do
@@ -156,6 +182,7 @@ ShowSettings = function()
             settingsWindow.boxes[face][layer]:SetText(value and tostring(value) or "")
         end
     end
+    settingsWindow.highestRank:SetChecked(type(PadreSettings) ~= "table" or PadreSettings.highestRankOnDrop ~= false)
     settingsWindow:Show()
 end
 
