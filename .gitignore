@@ -1,0 +1,21 @@
+# WoW client data (when working inside a local client tree)
+WTF/
+Cache/
+Logs/
+Screenshots/
+
+# Addon packaging output
+/.release/
+/dist/
+/*.zip
+
+# Local configuration and editor/OS files
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*~
