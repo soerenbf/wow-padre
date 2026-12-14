@@ -80,14 +80,6 @@ local function ApplySettings(settings)
     return true
 end
 
-local events = CreateFrame("Frame")
-events:RegisterEvent("PLAYER_LOGIN")
-events:RegisterEvent("PLAYER_REGEN_ENABLED")
-events:SetScript("OnEvent", function()
-    if type(PadreSettings) ~= "table" then PadreSettings = {} end
-    ApplySettings(PadreSettings)
-end)
-
 local settingsWindow
 ShowSettings = function()
     if not settingsWindow then
@@ -280,6 +272,18 @@ local function PrepareRaidHeaders()
     end
 end
 if cast:GetAttribute("raid-casting-enabled") then PrepareRaidHeaders() end
+
+local events = CreateFrame("Frame")
+events:RegisterEvent("PLAYER_LOGIN")
+events:RegisterEvent("PLAYER_REGEN_ENABLED")
+events:SetScript("OnEvent", function()
+    if type(PadreSettings) ~= "table" then PadreSettings = {} end
+    ApplySettings(PadreSettings)
+    -- The player name may not be available at file load.
+    if not selfHeaderReady and cast:GetAttribute("raid-casting-enabled") == true and not InCombatLockdown() then
+        PrepareRaidHeaders()
+    end
+end)
 
 -- Shared by the action and no-cast probe. Nothing from Record or RecordProbe feeds this snippet.
 local checkRaidToken = [=[

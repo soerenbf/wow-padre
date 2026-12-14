@@ -6,7 +6,7 @@ local function snippet(args, body)
     return assert(compile("return function(" .. args .. ")\n" .. body .. "\nend"))()
 end
 
-local indexes, buttons = {}, {}
+local indexes, buttons
 C_GamePad = { ButtonBindingToIndex = function(key)
     indexes[key] = #buttons + 1
     buttons[indexes[key]] = false
@@ -18,18 +18,26 @@ local selfUnit = "raid3"
 function PlayerInGroup() return group end
 function UnitExists(unit) return unit ~= missing end
 function UnitIsUnit(unit, other) return unit == selfUnit and other == "player" end
-function UnitName(unit) return "Name" .. unit end
+local playerNameReady = true
+function UnitName(unit)
+    if unit == "player" and not playerNameReady then return nil end
+    return "Name" .. unit
+end
 function GetNormalizedRealmName() return "TestRealm" end
 function GetTime() return 1 end
 function InCombatLockdown() return combat end
 format = string.format
 SlashCmdList = {}
 
-local permanent, temporary, frames, allFrames = {}, {}, {}, {}
+local permanent, temporary, frames, allFrames
+local gateOnLoad
 function CreateFrame(_, name, parent, template)
     local frame = { attrs = {}, refs = {}, template = template, parent = parent, scripts = {} }
     allFrames[#allFrames + 1] = frame
-    function frame:SetAttribute(key, value) self.attrs[key] = value end
+    function frame:SetAttribute(key, value)
+        if gateOnLoad and name == "PadreProofCast" and key == "raid-casting-enabled" then value = true end
+        self.attrs[key] = value
+    end
     function frame:GetAttribute(key) return self.attrs[key] end
     function frame:GetFrameRef(key) return self.refs[key] end
     function frame:GetName() return name end
@@ -66,11 +74,21 @@ function SecureHandlerWrapScript(frame, _, owner, before, after)
     frame.after = snippet("self, message, button, down", after)
 end
 
-dofile("Padre/Padre.lua")
-local inputFrame, castFrame = frames.PadreProofInput, frames.PadreProofCast
-local events
-for _, frame in ipairs(allFrames) do if frame.events and frame.events.PLAYER_LOGIN then events = frame end end
-assert(events)
+local function loadAddon(enableRaid)
+    indexes, buttons = {}, {}
+    permanent, temporary, frames, allFrames = {}, {}, {}, {}
+    PadreSettings, PadreProofTrace = nil, nil
+    gateOnLoad = enableRaid
+    dofile("Padre/Padre.lua")
+    gateOnLoad = nil
+    for _, frame in ipairs(allFrames) do
+        if frame.events and frame.events.PLAYER_LOGIN then
+            return frames.PadreProofInput, frames.PadreProofCast, frame
+        end
+    end
+    error("missing PLAYER_LOGIN handler")
+end
+local inputFrame, castFrame, events = loadAddon()
 events.scripts.OnEvent(events, "PLAYER_LOGIN")
 assert(type(PadreSettings) == "table")
 for _, face in ipairs({ "PAD1", "PAD2", "PAD3", "PAD4" }) do
@@ -481,4 +499,34 @@ cast(false) -- even neutral L3 is gated in a raid
 edge("PADLSTICK", false)
 assert(not next(temporary))
 
-print("controller-proof: passed (mocked Group 1 routing, default-off raid casting, secure subgroup slots, no-cast probe)")
+-- A gate-on startup must recover a late player name without the probe creating headers.
+for _, loginInCombat in ipairs({ false, true }) do
+    playerNameReady, combat, group = false, false, "raid"
+    inputFrame, castFrame, events = loadAddon(true)
+    assert(castFrame.attrs["raid-casting-enabled"] == true)
+    local subgroup = header(1)
+    assert(not inputFrame.refs["raid-self"])
+    playerNameReady, combat = true, loginInCombat
+    PadreSettings = { PAD1 = { base = 2061 } }
+    events.scripts.OnEvent(events, "PLAYER_LOGIN")
+    if loginInCombat then
+        assert(not inputFrame.refs["raid-self"], "raid-self created in combat")
+        assert(events.events.PLAYER_REGEN_ENABLED)
+        combat = false
+        events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
+    end
+    assert(inputFrame.refs["raid-self"], "safe startup retry did not create raid-self")
+    assert(header("raid-self").attrs.nameList == "Nameplayer,Nameplayer-TestRealm")
+    assert(header(1) == subgroup and not frames.PadreHeaderProbe)
+    for id = 1, 8 do mockSlots(id) end
+    mockSlots(2, selfUnit, "raid5")
+    mockSlots("raid-self", selfUnit)
+    input = snippet("self, button, down", inputFrame.attrs._onclick)
+    edge("PADLSTICK", true)
+    edge("PADDUP", true)
+    cast("raid5", 2061)
+    edge("PADDUP", false)
+    edge("PADLSTICK", false)
+end
+
+print("controller-proof: passed (mocked Group 1 routing, default-off raid casting, secure subgroup slots, no-cast probe, late raid self initialization)")
