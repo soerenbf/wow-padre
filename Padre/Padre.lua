@@ -335,21 +335,48 @@ local function CreateRaidHeader(filter, value)
     return header
 end
 
-local subgroupHeadersReady, selfHeaderReady
+local subgroupHeadersReady, selfHeader
+local function RaidSelfName()
+    if not IsInRaid() then return end
+    local count = GetNumGroupMembers()
+    local selfIndex
+    for i = 1, count do
+        if UnitIsUnit("raid" .. i, "player") then
+            if selfIndex then return end
+            selfIndex = i
+        end
+    end
+    if not selfIndex then return end
+
+    -- Forever matches the full roster string; commas would add another filter entry.
+    local name = GetRaidRosterInfo(selfIndex)
+    if type(name) ~= "string" or not name:find("%S") or name == UNKNOWNOBJECT or name:find(",", 1, true) then return end
+    for i = 1, count do
+        if i ~= selfIndex and GetRaidRosterInfo(i) == name then return end
+    end
+    return name
+end
+
 local function PrepareRaidHeaders()
+    if InCombatLockdown() then return end
     if not subgroupHeadersReady then
         for group = 1, 8 do
             SecureHandlerSetFrameRef(input, "group" .. group, CreateRaidHeader("groupFilter", tostring(group)))
         end
         subgroupHeadersReady = true
     end
-    if not selfHeaderReady then
-        local name = UnitName("player")
-        if not name or name == "" or name == UNKNOWNOBJECT then return end
-        local realm = GetNormalizedRealmName and GetNormalizedRealmName()
-        local names = realm and realm ~= "" and (name .. "," .. name .. "-" .. realm) or name
-        SecureHandlerSetFrameRef(input, "raid-self", CreateRaidHeader("nameList", names))
-        selfHeaderReady = true
+    local name = RaidSelfName()
+    if not name then
+        if selfHeader then selfHeader:Hide() end
+    elseif not selfHeader then
+        selfHeader = CreateRaidHeader("nameList", name)
+        SecureHandlerSetFrameRef(input, "raid-self", selfHeader)
+    else
+        if selfHeader:GetAttribute("nameList") ~= name then
+            selfHeader:Hide()
+            selfHeader:SetAttribute("nameList", name)
+        end
+        selfHeader:Show()
     end
 end
 if cast:GetAttribute("raid-casting-enabled") then PrepareRaidHeaders() end
@@ -357,12 +384,14 @@ if cast:GetAttribute("raid-casting-enabled") then PrepareRaidHeaders() end
 local events = CreateFrame("Frame")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
-events:SetScript("OnEvent", function()
-    input:StartReleaseWatch()
-    if type(PadreSettings) ~= "table" then PadreSettings = {} end
-    ApplySettings(PadreSettings)
-    -- The player name may not be available at file load.
-    if not selfHeaderReady and cast:GetAttribute("raid-casting-enabled") == true and not InCombatLockdown() then
+events:RegisterEvent("GROUP_ROSTER_UPDATE")
+events:SetScript("OnEvent", function(_, event)
+    if event ~= "GROUP_ROSTER_UPDATE" then
+        input:StartReleaseWatch()
+        if type(PadreSettings) ~= "table" then PadreSettings = {} end
+        ApplySettings(PadreSettings)
+    end
+    if cast:GetAttribute("raid-casting-enabled") == true or input:GetAttribute("face-target") == "PadreHeaderProbe" then
         PrepareRaidHeaders()
     end
 end)
@@ -379,12 +408,14 @@ local checkRaidToken = [=[
 ]=]
 local readRaid = [=[
     local ownHeader = inputOwner:GetFrameRef("raid-self")
+    local selfHeaderStatus = ownHeader and "hidden" or "no-header-ref"
     if ownHeader and ownHeader:IsVisible() then
         local child = ownHeader:GetFrameRef("child1")
         local token = child and child:GetAttribute("unit")
     ]=] .. checkRaidToken .. [=[
         local second = ownHeader:GetFrameRef("child2")
-        if not status and (not second or second:GetAttribute("unit") == nil) then selfUnit = token end
+        selfHeaderStatus = status or (second and second:GetAttribute("unit") ~= nil and "multiple-units")
+        if not selfHeaderStatus then selfUnit, selfHeaderStatus = token, "ok" end
     end
 
     local own, selfSlot, selfCount, other, populated, incomplete = nil, nil, 0, nil, 0, false
@@ -551,8 +582,9 @@ StartProbe = function()
 
         local unit, group, slot, selfUnit, snapshot = nil, nil, nil, nil, ""
     ]=] .. readRaid .. [=[
-        detail = detail .. format(" group=%s slot=%s unit=%s result=%s self-header=%s",
-            group or "-", slot or "-", unit or "-", result or (unit == "player" and "self" or "read"), selfUnit or "-")
+        detail = detail .. format(" group=%s slot=%s unit=%s result=%s self-header=%s self-header-status=%s",
+            group or "-", slot or "-", unit or "-", result or (unit == "player" and "self" or "read"),
+            selfUnit or "-", selfHeaderStatus)
         self:CallMethod("Record", "probe-read", detail .. " groups=" .. snapshot)
         self:CallMethod("RecordProbe", detail, snapshot)
     ]=])

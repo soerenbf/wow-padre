@@ -17,13 +17,13 @@ local group, missing, combat = "party", nil, false
 local selfUnit = "raid3"
 function PlayerInGroup() return group end
 function UnitExists(unit) return unit ~= missing end
-function UnitIsUnit(unit, other) return unit == selfUnit and other == "player" end
-local playerNameReady = true
-function UnitName(unit)
-    if unit == "player" and not playerNameReady then return nil end
-    return "Name" .. unit
-end
-function GetNormalizedRealmName() return "TestRealm" end
+local secondSelf, roster = nil, { "Other One", "Other Two", "Decayed Cain" }
+function UnitIsUnit(unit, other) return (unit == selfUnit or unit == secondSelf) and other == "player" end
+function UnitName(unit) return unit == "player" and "Decayed" or "Name" .. unit end
+function IsInRaid() assert(not combat); return group == "raid" end
+function GetNumGroupMembers() assert(not combat); return 10 end
+function GetRaidRosterInfo(i) assert(not combat); return roster[i], 0 end
+UNKNOWNOBJECT = "Unknown"
 function GetTime() return 1 end
 function InCombatLockdown() return combat end
 format = string.format
@@ -463,8 +463,7 @@ for id = 1, 8 do
     assert(h.attrs.template == "SecureFrameTemplate" and h.attrs.templateType == "Frame")
     mockSlots(id)
 end
-assert(header("raid-self").attrs.nameList == "Nameplayer,Nameplayer-TestRealm")
-mockSlots("raid-self", selfUnit)
+assert(not inputFrame.refs["raid-self"], "probe started outside raid")
 mockSlots(1, "raid1", "raid4", "raid6", "raid8", "raid10")
 mockSlots(2, "raid2", "raid3", "raid5", "raid7", "raid9")
 local function lastRow() return assert(PadreProofTrace[#PadreProofTrace]) end
@@ -478,7 +477,20 @@ local function probePress(expected, face, prefix)
 end
 edge("PADLSTICK", true)
 probePress("result=not-in-raid")
-group = "raid"
+assert(events.events.GROUP_ROSTER_UPDATE)
+group, roster[3] = "raid", nil
+events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+edge("PADRSTICK", true)
+edge("PADLSTICK", false)
+probePress("result=own-subgroup-unavailable self-header=- self-header-status=no-header-ref")
+combat, roster[3] = true, "Decayed Cain"
+events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+assert(not inputFrame.refs["raid-self"])
+combat = false
+events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
+assert(header("raid-self").attrs.nameList == "Decayed Cain")
+mockSlots("raid-self", selfUnit)
+edge("PADRSTICK", false)
 local columns = { { "PADLSTICK", "player", "raid2", "raid5", "raid7", "raid9" },
     { "PADRSTICK", "raid1", "raid4", "raid6", "raid8", "raid10" } }
 for _, column in ipairs(columns) do
@@ -487,7 +499,7 @@ for _, column in ipairs(columns) do
         if direction then edge(direction, true) end
         local row = probePress("unit=" .. column[seat + 1] .. " result=", "PAD" .. ((seat - 1) % 4 + 1))
         assert(row:find("seat=" .. seat .. " ", 1, true) and row:find("raid3(self):Nameraid3", 1, true))
-        assert(row:find("self-header=raid3", 1, true))
+        assert(row:find("self-header=raid3 self-header-status=ok", 1, true))
         if direction then edge(direction, false) end
     end
     edge(column[1], false)
@@ -500,6 +512,12 @@ edge("PADDUP", true)
 probePress("group=2 slot=2 unit=raid4 result=read")
 edge("PADDUP", false)
 edge("PADLSTICK", false)
+
+mockSlots("raid-self")
+edge("PADRSTICK", true)
+probePress("result=own-subgroup-unavailable self-header=- self-header-status=empty")
+edge("PADRSTICK", false)
+mockSlots("raid-self", selfUnit)
 
 combat = true
 mockSlots(1, "raid3", "raid4", "raid5", "raid7", "raid9")
@@ -660,16 +678,19 @@ cast(false) -- even neutral L3 is gated in a raid
 edge("PADLSTICK", false)
 assert(not next(temporary))
 
--- A gate-on startup must recover a late player name without the probe creating headers.
+-- Gate-on startup outside raid or with a late roster name needs no probe to recover.
 for _, loginInCombat in ipairs({ false, true }) do
-    playerNameReady, combat, group = false, false, "raid"
+    roster[3], combat, group = nil, false, loginInCombat and "raid" or "party"
     inputFrame, castFrame, events = loadAddon(true)
     assert(castFrame.attrs["raid-casting-enabled"] == true)
     local subgroup = header(1)
     assert(not inputFrame.refs["raid-self"])
-    playerNameReady, combat = true, loginInCombat
+    combat = loginInCombat
     PadreSettings = { PAD1 = { base = 2061 } }
     events.scripts.OnEvent(events, "PLAYER_LOGIN")
+    assert(not inputFrame.refs["raid-self"])
+    group, roster[3] = "raid", "Decayed Cain"
+    events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
     if loginInCombat then
         assert(not inputFrame.refs["raid-self"], "raid-self created in combat")
         assert(events.events.PLAYER_REGEN_ENABLED)
@@ -677,7 +698,7 @@ for _, loginInCombat in ipairs({ false, true }) do
         events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
     end
     assert(inputFrame.refs["raid-self"], "safe startup retry did not create raid-self")
-    assert(header("raid-self").attrs.nameList == "Nameplayer,Nameplayer-TestRealm")
+    assert(header("raid-self").attrs.nameList == "Decayed Cain")
     assert(header(1) == subgroup and not frames.PadreHeaderProbe)
     for id = 1, 8 do mockSlots(id) end
     mockSlots(2, selfUnit, "raid5")
@@ -686,8 +707,29 @@ for _, loginInCombat in ipairs({ false, true }) do
     edge("PADLSTICK", true)
     edge("PADDUP", true)
     cast("raid5", 2061)
+
+    local selfHeader = header("raid-self")
+    for _, bad in ipairs({ "", "  ", UNKNOWNOBJECT, "Decayed,Cain" }) do
+        roster[3] = bad
+        events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+        assert(not selfHeader.shown)
+        cast(false) -- stale child cannot enable a subgroup cast
+    end
+    roster[3], roster[2] = "Decayed Cain", "Decayed Cain"
+    events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+    cast(false)
+    roster[2], secondSelf = "Other Two", "raid2"
+    events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+    cast(false)
+    secondSelf, group = nil, "party"
+    events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+    assert(not selfHeader.shown)
+    group, roster[3] = "raid", "Decayed Cain-TestRealm"
+    events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+    assert(header("raid-self") == selfHeader and selfHeader.attrs.nameList == roster[3])
+    cast("raid5", 2061)
     edge("PADDUP", false)
     edge("PADLSTICK", false)
 end
 
-print("controller-proof: passed (mocked Group 1 routing, default-off raid casting, secure subgroup slots, no-cast probe, late raid self initialization)")
+print("controller-proof: passed (mocked Group 1 routing, default-off raid casting, secure subgroup slots, no-cast probe, exact raid self name and retry)")
