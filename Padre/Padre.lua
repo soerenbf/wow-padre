@@ -23,9 +23,9 @@ SlashCmdList.PADRE = function(message)
     elseif message == "" or message == "settings" then
         if ShowSettings then ShowSettings() end
     else
-        print("Padre: /padre opens spell settings. Raid casting remains disabled pending live verification.")
+        print("Padre: /padre opens spell settings.")
         print("/padre trace on|off controls routing trace; /reload saves it.")
-        print("/padre probe on enables the separate no-cast raid header trace until /reload.")
+        print("/padre probe on enables the no-cast trace until /reload.")
     end
 end
 
@@ -53,8 +53,6 @@ local cast = CreateFrame("Button", "PadreProofCast", UIParent, "SecureActionButt
 input:RegisterForClicks("AnyDown", "AnyUp")
 cast:RegisterForClicks("AnyDown", "AnyUp")
 cast:SetAttribute("useOnKeyDown", true)
--- Enable only after the no-cast probe verifies secure reads and default frame order in Forever.
-cast:SetAttribute("raid-casting-enabled", false)
 input.Record, cast.Record = Record, Record
 SecureHandlerSetFrameRef(input, "held", held)
 input:SetAttribute("face-target", cast:GetName())
@@ -357,8 +355,9 @@ local function RaidSelfName()
     return name
 end
 
-local function PrepareRaidHeaders()
+local function PrepareRaidHeaders(forProbe)
     if InCombatLockdown() then return end
+    if not subgroupHeadersReady and not forProbe and not IsInRaid() then return end
     if not subgroupHeadersReady then
         for group = 1, 8 do
             SecureHandlerSetFrameRef(input, "group" .. group, CreateRaidHeader("groupFilter", tostring(group)))
@@ -379,7 +378,6 @@ local function PrepareRaidHeaders()
         selfHeader:Show()
     end
 end
-if cast:GetAttribute("raid-casting-enabled") then PrepareRaidHeaders() end
 
 local events = CreateFrame("Frame")
 events:RegisterEvent("PLAYER_LOGIN")
@@ -391,9 +389,7 @@ events:SetScript("OnEvent", function(_, event)
         if type(PadreSettings) ~= "table" then PadreSettings = {} end
         ApplySettings(PadreSettings)
     end
-    if cast:GetAttribute("raid-casting-enabled") == true or input:GetAttribute("face-target") == "PadreHeaderProbe" then
-        PrepareRaidHeaders()
-    end
+    PrepareRaidHeaders()
 end)
 
 -- Shared by the action and no-cast probe. Nothing from Record or RecordProbe feeds this snippet.
@@ -486,9 +482,7 @@ SecureHandlerWrapScript(cast, "OnClick", input, [=[
         if not spell then
             result = "blank-binding"
         elseif groupMode == "raid" then
-            if self:GetAttribute("raid-casting-enabled") ~= true then
-                result = "raid-casting-disabled"
-            elseif l3 and not directionIndex then
+            if l3 and not directionIndex then
                 unit = "player"
             else
                 local group, slot, snapshot, selfUnit
@@ -589,7 +583,7 @@ StartProbe = function()
         self:CallMethod("RecordProbe", detail, snapshot)
     ]=])
 
-    PrepareRaidHeaders()
+    PrepareRaidHeaders(true)
     input:SetAttribute("face-target", probe:GetName())
     PadreProofTrace, tracing = {}, true
     print("Padre: no-cast raid header probe active. /reload saves the trace and restores normal mode.")

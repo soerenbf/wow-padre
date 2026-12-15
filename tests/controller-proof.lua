@@ -30,12 +30,11 @@ format = string.format
 SlashCmdList = {}
 
 local permanent, temporary, frames, allFrames
-local gateOnLoad
 function CreateFrame(_, name, parent, template)
+    assert(not combat or template ~= "SecureRaidGroupHeaderTemplate", "raid header created during lockdown")
     local frame = { attrs = {}, refs = {}, template = template, parent = parent, scripts = {} }
     allFrames[#allFrames + 1] = frame
     function frame:SetAttribute(key, value)
-        if gateOnLoad and name == "PadreProofCast" and key == "raid-casting-enabled" then value = true end
         self.attrs[key] = value
     end
     function frame:GetAttribute(key) return self.attrs[key] end
@@ -87,13 +86,11 @@ function SecureHandlerWrapScript(frame, _, owner, before, after)
     frame.after = snippet("self, message, button, down", after)
 end
 
-local function loadAddon(enableRaid)
+local function loadAddon()
     indexes, buttons = {}, {}
     permanent, temporary, frames, allFrames = {}, {}, {}, {}
     PadreSettings, PadreProofTrace = nil, nil
-    gateOnLoad = enableRaid
     dofile("Padre/Padre.lua")
-    gateOnLoad = nil
     for _, frame in ipairs(allFrames) do
         if frame.events and frame.events.PLAYER_LOGIN then
             return frames.PadreProofInput, frames.PadreProofCast, frame
@@ -202,7 +199,7 @@ events.scripts.OnEvent(events, "PLAYER_LOGIN")
 assert(not castFrame.attrs["spell-PAD2-base"])
 
 assert(not next(temporary) and not PadreProofTrace and not frames.PadreHeaderProbe)
-assert(castFrame.attrs["raid-casting-enabled"] == false and not inputFrame.refs.group1)
+assert(not inputFrame.refs.group1)
 assert(edge("PAD1", true) == nil)
 local function cast(unit, spell, prefix)
     local routedUnit, routedSpell, macro = edge("PAD1", true, prefix)
@@ -292,20 +289,7 @@ assert(PadreProofTrace[#PadreProofTrace]:match("result=blank%-binding"))
 missing = "party1"
 cast(false)
 assert(PadreProofTrace[#PadreProofTrace]:match("result=unit%-missing"))
-missing, group = nil, "raid"
-edge("PADDUP", false)
-for _, stick in ipairs({ "PADLSTICK", "PADRSTICK" }) do
-    edge(stick, true)
-    for _, direction in ipairs(directions) do
-        if direction then edge(direction, true) end
-        cast(false)
-        assert(PadreProofTrace[#PadreProofTrace]:find("unit=- spell=2061 result=raid-casting-disabled", 1, true))
-        if direction then edge(direction, false) end
-    end
-    edge(stick, false)
-end
-group = "party"
-edge("PADLSTICK", true)
+missing = nil
 edge("PADDUP", true)
 edge("PADDRIGHT", true)
 cast(false)
@@ -445,7 +429,6 @@ cast("player", 2061)
 edge("PADLSTICK", false)
 SlashCmdList.PADRE("probe on")
 local probe = assert(frames.PadreHeaderProbe)
-assert(castFrame.attrs["raid-casting-enabled"] == false)
 local function header(id) return assert(inputFrame.refs[type(id) == "number" and "group" .. id or id]) end
 local function mockSlots(id, ...)
     local slots = { ... }
@@ -554,7 +537,6 @@ edge("PADRSTICK", false)
 
 -- A late click sent to the old action target is also vetoed in probe mode.
 local route = temporary.PAD1
-castFrame.attrs["raid-casting-enabled"] = true
 probePress("unit=player result=self")
 temporary.PAD1 = { castFrame:GetName(), "PAD1" }
 assert(edge("PAD1", true) == false and not castFrame.attrs.type)
@@ -660,76 +642,85 @@ mockSlots(2, "raid3", "raid4")
 cast(false) -- self cannot occur in two subgroup headers
 mockSlots(2, "raid4")
 cast("raid4", 2061)
-castFrame.attrs["raid-casting-enabled"] = false
-cast(false) -- a valid subgroup slot is still disabled with initialized headers
-castFrame.attrs["raid-casting-enabled"] = true
 edge("PADRSTICK", false)
 assert(not next(temporary))
 
--- Header availability does not affect the explicitly selected self route after enabling the gate.
+-- Header availability does not affect the explicitly selected self route.
 mockSlots("raid-self")
 edge("PADLSTICK", true)
 cast("player", 2061)
 edge("PADDUP", true)
 cast(false)
 edge("PADDUP", false)
-castFrame.attrs["raid-casting-enabled"] = false
-cast(false) -- even neutral L3 is gated in a raid
 edge("PADLSTICK", false)
 assert(not next(temporary))
 
--- Gate-on startup outside raid or with a late roster name needs no probe to recover.
-for _, loginInCombat in ipairs({ false, true }) do
-    roster[3], combat, group = nil, false, loginInCombat and "raid" or "party"
-    inputFrame, castFrame, events = loadAddon(true)
-    assert(castFrame.attrs["raid-casting-enabled"] == true)
-    local subgroup = header(1)
-    assert(not inputFrame.refs["raid-self"])
-    combat = loginInCombat
+-- Login in raid and party-to-raid transitions need no slash command or probe.
+for _, scenario in ipairs({ "reload", "join", "combat join" }) do
+    combat, group, roster[3] = false, scenario == "reload" and "raid" or "party", "Decayed Cain"
+    inputFrame, castFrame, events = loadAddon()
     PadreSettings = { PAD1 = { base = 2061 } }
     events.scripts.OnEvent(events, "PLAYER_LOGIN")
-    assert(not inputFrame.refs["raid-self"])
-    group, roster[3] = "raid", "Decayed Cain"
-    events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
-    if loginInCombat then
-        assert(not inputFrame.refs["raid-self"], "raid-self created in combat")
-        assert(events.events.PLAYER_REGEN_ENABLED)
+    input = snippet("self, button, down", inputFrame.attrs._onclick)
+    if scenario ~= "reload" then
+        assert(not inputFrame.refs.group1)
+        group, combat = "raid", scenario == "combat join"
+        events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+    end
+    if combat then
+        assert(not inputFrame.refs.group1 and not inputFrame.refs["raid-self"])
+        edge("PADLSTICK", true)
+        cast("player", 2061)
+        edge("PADDUP", true)
+        cast(false)
+        edge("PADDUP", false)
+        edge("PADLSTICK", false)
+        edge("PADRSTICK", true)
+        cast(false)
+        edge("PADRSTICK", false)
         combat = false
         events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
     end
-    assert(inputFrame.refs["raid-self"], "safe startup retry did not create raid-self")
     assert(header("raid-self").attrs.nameList == "Decayed Cain")
-    assert(header(1) == subgroup and not frames.PadreHeaderProbe)
+    assert(not frames.PadreHeaderProbe and not PadreProofTrace)
     for id = 1, 8 do mockSlots(id) end
     mockSlots(2, selfUnit, "raid5")
+    mockSlots(4, "raid4")
     mockSlots("raid-self", selfUnit)
-    input = snippet("self, button, down", inputFrame.attrs._onclick)
     edge("PADLSTICK", true)
     edge("PADDUP", true)
     cast("raid5", 2061)
-
-    local selfHeader = header("raid-self")
-    for _, bad in ipairs({ "", "  ", UNKNOWNOBJECT, "Decayed,Cain" }) do
-        roster[3] = bad
-        events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
-        assert(not selfHeader.shown)
-        cast(false) -- stale child cannot enable a subgroup cast
-    end
-    roster[3], roster[2] = "Decayed Cain", "Decayed Cain"
-    events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
-    cast(false)
-    roster[2], secondSelf = "Other Two", "raid2"
-    events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
-    cast(false)
-    secondSelf, group = nil, "party"
-    events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
-    assert(not selfHeader.shown)
-    group, roster[3] = "raid", "Decayed Cain-TestRealm"
-    events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
-    assert(header("raid-self") == selfHeader and selfHeader.attrs.nameList == roster[3])
-    cast("raid5", 2061)
     edge("PADDUP", false)
     edge("PADLSTICK", false)
+    edge("PADRSTICK", true)
+    cast("raid4", 2061)
+    edge("PADRSTICK", false)
 end
 
-print("controller-proof: passed (mocked Group 1 routing, default-off raid casting, secure subgroup slots, no-cast probe, exact raid self name and retry)")
+local selfHeader = header("raid-self")
+edge("PADLSTICK", true)
+edge("PADDUP", true)
+for _, bad in ipairs({ "", "  ", UNKNOWNOBJECT, "Decayed,Cain" }) do
+    roster[3] = bad
+    events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+    assert(not selfHeader.shown)
+    cast(false) -- stale child cannot enable a subgroup cast
+end
+roster[3], roster[2] = "Decayed Cain", "Decayed Cain"
+events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+cast(false)
+roster[2], secondSelf = "Other Two", "raid2"
+events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+cast(false)
+secondSelf, group = nil, "party"
+events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+assert(not selfHeader.shown)
+cast("party1", 2061)
+group, roster[3] = "raid", "Decayed Cain-TestRealm"
+events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+assert(header("raid-self") == selfHeader and selfHeader.attrs.nameList == roster[3])
+cast("raid5", 2061)
+edge("PADDUP", false)
+edge("PADLSTICK", false)
+
+print("controller-proof: passed (mocked normal routing, automatic raid setup, subgroup slots, no-cast probe, exact raid self name and retry)")
