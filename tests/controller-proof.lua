@@ -86,6 +86,44 @@ function SecureHandlerWrapScript(frame, _, owner, before, after)
     frame.after = snippet("self, message, button, down", after)
 end
 
+local spells = {
+    [139] = { "Renew", "Rank 1" }, [6074] = { "Renew", "Rank 2" },
+    [2061] = { "Flash Heal", "Rank 1" }, [9472] = { "Flash Heal", "Rank 2" },
+    [2054] = { "Heal", "Rank 1" }, [17] = { "Power Word: Shield", "Rank 1" },
+    [7000] = { "Unranked", "" }, [7001] = { "Uncached", "" },
+    [7002] = { "Ambiguous", "Rank 1" }, [7003] = { "Ambiguous", "Rank 1" },
+}
+local function spellToken(spell)
+    return spell[1] .. (spell[2] ~= "" and ("(" .. spell[2] .. ")") or "")
+end
+for i = 1, 4 do
+    for j = 1, 4 do
+        local id = 1000 + i * 10 + j
+        spells[id] = { "Test Spell " .. id, "" }
+    end
+end
+C_Spell = {}
+function C_Spell.GetSpellIDForSpellIdentifier(text)
+    assert(not combat, "spell resolution must not run in combat")
+    local found
+    for id, spell in pairs(spells) do
+        if text:lower() == spell[1]:lower() or text:lower() == spellToken(spell):lower() then
+            if not found or found < id then found = id end
+        end
+    end
+    return found
+end
+function C_Spell.GetSpellName(id)
+    assert(not combat)
+    if type(id) == "string" then id = C_Spell.GetSpellIDForSpellIdentifier(id) end
+    return spells[id] and spells[id][1]
+end
+function C_Spell.GetSpellSubtext(id)
+    assert(not combat)
+    return spells[id] and spells[id][2]
+end
+function C_Spell.IsSpellDataCached(id) return id ~= 7001 end
+
 local function loadAddon()
     indexes, buttons = {}, {}
     permanent, temporary, frames, allFrames = {}, {}, {}, {}
@@ -122,11 +160,12 @@ local function edge(key, down, prefix)
             return false
         end
         local macro = frame.attrs.macrotext
-        assert(frame.attrs.type == (macro and "macro" or "spell") and frame.attrs.useOnKeyDown)
-        local unit, spell = frame.attrs.unit, frame.attrs.spell
+        assert(frame.attrs.type == "macro" and frame.attrs.useOnKeyDown)
+        local unit, spell = macro:match("^/cast %[@(%w+)%] ([^\n]+)\n/stopspelltarget$")
+        assert(unit and spell, "expected one explicit unit cast and trailing cleanup")
         if message ~= nil then frame.after(frame, message, click, down) end
         assert(not frame.attrs.type and not frame.attrs.macrotext, "successful route left an armed action")
-        return unit, spell, macro
+        return unit, spell
     end
     if frame ~= frames.PadreProofInput then
         assert(frame.template == "SecureHandlerClickTemplate" and not frame.attrs.type)
@@ -142,12 +181,9 @@ end
 SlashCmdList.PADRE("")
 local window = assert(frames.PadreSettingsWindow)
 local dropField = window.boxes.PAD1.base
+assert(window.highestRank:GetChecked())
 local cursorKind, cleared = "item", false
 function GetCursorInfo() return cursorKind, 4, "spell", 2061 end
-C_Spell = { GetSpellName = function(id)
-    assert(id == 2061, "resolve the dropped spell ID, not the book slot")
-    return "Flash Heal"
-end }
 function ClearCursor() cleared = true end
 local previous = dropField:GetText()
 dropField.scripts.OnReceiveDrag(dropField)
@@ -155,7 +191,6 @@ assert(dropField:GetText() == previous and not cleared)
 cursorKind = "spell"
 dropField.scripts.OnReceiveDrag(dropField)
 assert(dropField:GetText() == "Flash Heal" and cleared, "save the unranked name")
-C_Spell = nil
 window.highestRank:SetChecked(false)
 cleared = false
 dropField.scripts.OnReceiveDrag(dropField)
@@ -170,13 +205,14 @@ for i, face in ipairs(names) do
 end
 combat = true
 save.scripts.OnClick()
-assert(PadreSettings.PAD1.base == 2061 and castFrame.attrs["spell-PAD1-base"] == 2061)
+assert(PadreSettings.PAD1.base == 2061 and castFrame.attrs["spell-PAD1-base"] == "Flash Heal(Rank 1)")
 combat = false
 save.scripts.OnClick()
 for i, face in ipairs(names) do
     for j, layer in ipairs(layerNames) do
         local value = 1000 + i * 10 + j
-        assert(PadreSettings[face][layer] == value and castFrame.attrs["spell-" .. face .. "-" .. layer] == value)
+        assert(PadreSettings[face][layer] == value)
+        assert(castFrame.attrs["spell-" .. face .. "-" .. layer] == spellToken(spells[value]))
     end
 end
 -- Clearing a field persists a blank and clears its protected attribute.
@@ -202,8 +238,9 @@ assert(not next(temporary) and not PadreProofTrace and not frames.PadreHeaderPro
 assert(not inputFrame.refs.group1)
 assert(edge("PAD1", true) == nil)
 local function cast(unit, spell, prefix)
-    local routedUnit, routedSpell, macro = edge("PAD1", true, prefix)
-    assert(routedUnit == unit and routedSpell == spell and not macro)
+    local routedUnit, routedSpell = edge("PAD1", true, prefix)
+    local token = type(spell) == "number" and spellToken(spells[spell]) or spell
+    assert(routedUnit == unit and routedSpell == token)
     assert(edge("PAD1", false, prefix) == false, "face release must not cast")
 end
 local layers = { { false, false, "", 2061 }, { true, false, "SHIFT-", 139 },
@@ -237,29 +274,33 @@ for _, stick in ipairs({ "PADLSTICK", "PADRSTICK" }) do
     end
     edge(stick, false)
 end
--- The unranked name takes the explicit-unit macro path regardless of case.
-PadreSettings.PAD1.base = "flash heal"
-events.scripts.OnEvent(events, "PLAYER_LOGIN")
+-- Names stay unranked even when lookup resolves a particular ID. IDs keep their rank.
 edge("PADLSTICK", true)
-edge("PADDUP", true)
-local function castFlashHeal(unit)
-    local routedUnit, spell, macro = edge("PAD1", true)
-    assert(routedUnit == unit and spell == "flash heal")
-    assert(macro == "/cast [@" .. unit .. "] Flash Heal\n/stopspelltarget")
-    assert(edge("PAD1", false) == false)
+for _, binding in ipairs({
+    { "flash heal", "Flash Heal" }, { "renew", "Renew" }, { 139, "Renew(Rank 1)" },
+    { "6074", "Renew(Rank 2)" }, { "renew(rank 1)", "Renew(Rank 1)" }, { 7000, "Unranked" },
+}) do
+    PadreSettings.PAD1.base = binding[1]
+    events.scripts.OnEvent(events, "PLAYER_LOGIN")
+    edge("PADDUP", true)
+    cast("party1", binding[2])
+    missing = "party1"
+    cast(false) -- No fallback to self.
+    missing = nil
+    edge("PADDUP", false)
+    cast("player", binding[2])
 end
-castFlashHeal("party1")
-missing = "party1"
-cast(false) -- No fallback to self.
-missing = nil
-edge("PADDUP", false)
-castFlashHeal("player")
-for _, binding in ipairs({ 2061, "2061", "Flash Heal(Rank 1)", "Flash Heal\n/cast Renew" }) do
+for _, binding in ipairs({ "Unknown", "Renew(Rank 99)", "Renew; Flash Heal", "[@target] Renew",
+    "Renew\n/cast Flash Heal", "Renew\r/run Print()", 0, 139.5, 7001, 7002, {} }) do
     PadreSettings.PAD1.base = binding
     events.scripts.OnEvent(events, "PLAYER_LOGIN")
-    cast("player", binding)
+    cast(false)
 end
-PadreSettings.PAD1.base = 2061
+dropField:SetText("Renew\n/cast Flash Heal")
+save.scripts.OnClick()
+castFrame.attrs.type, castFrame.attrs.macrotext = "macro", "/cast [@player] Renew"
+cast(false) -- Invalid edit cannot arm or reuse a macro, even after stale state.
+PadreSettings = { PAD1 = { base = 2061, L2 = 139, R2 = 2054, both = 17 } }
 events.scripts.OnEvent(events, "PLAYER_LOGIN")
 edge("PADLSTICK", false)
 assert(not next(temporary) and edge("PAD1", true) == nil)
@@ -587,7 +628,7 @@ for _, column in ipairs(columns) do
             edge("PADLTRIGGER", layer[1]); edge("PADRTRIGGER", layer[2])
             local unit, spell = edge(face, true, layer[3])
             if i == 4 and j == 4 then assert(unit == false and spell == nil)
-            else assert(unit == column[2] and spell == 1000 + i * 10 + j) end
+            else assert(unit == column[2] and spell == spellToken(spells[1000 + i * 10 + j])) end
             assert(edge(face, false, layer[3]) == false)
         end
     end

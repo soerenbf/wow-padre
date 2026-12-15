@@ -66,13 +66,48 @@ for i, key in ipairs(faces) do input:SetAttribute("face-" .. i, key) end
 for i, prefix in ipairs(prefixes) do input:SetAttribute("prefix-" .. i, prefix) end
 
 local layers = { "base", "L2", "R2", "both" }
+local function SafeSpellText(text)
+    return type(text) == "string" and text:find("%S") and not text:find("[%c%[%];|/\\!@(),]")
+end
+
+local function ResolveSpell(value)
+    if not C_Spell or not C_Spell.GetSpellName then return end
+    local id = tonumber(value)
+    local name, subtext
+    if id then
+        if not (id >= 1 and id <= 4294967295 and id % 1 == 0) then return end
+    elseif type(value) == "string" then
+        name, subtext = value:match("^(.-)%((.-)%)$")
+        if subtext then
+            if not SafeSpellText(name) or not SafeSpellText(subtext) then return end
+            id = C_Spell.GetSpellIDForSpellIdentifier and C_Spell.GetSpellIDForSpellIdentifier(value)
+        elseif SafeSpellText(value) then
+            name = C_Spell.GetSpellName(value)
+            if SafeSpellText(name) then return name end
+        end
+    end
+    if not id or not C_Spell.GetSpellSubtext or not C_Spell.GetSpellIDForSpellIdentifier then return end
+
+    name = C_Spell.GetSpellName(id)
+    if not SafeSpellText(name) then return end
+    local rank = C_Spell.GetSpellSubtext(id)
+    if subtext and (not rank or subtext:lower() ~= rank:lower()) then return end
+    if rank == "" and C_Spell.IsSpellDataCached and C_Spell.IsSpellDataCached(id) then
+        rank = nil
+    elseif not SafeSpellText(rank) then
+        return
+    end
+    -- Match the spellbook's macro syntax and reject ambiguous or unavailable ranks.
+    local token = rank and (name .. "(" .. rank .. ")") or name
+    if C_Spell.GetSpellIDForSpellIdentifier(token) == id then return token end
+end
+
 local function ApplySettings(settings)
     if InCombatLockdown() then return false end
     for _, face in ipairs(faces) do
         for _, layer in ipairs(layers) do
             local value = type(settings[face]) == "table" and settings[face][layer] or nil
-            if type(value) ~= "string" and type(value) ~= "number" then value = nil end
-            cast:SetAttribute("spell-" .. face .. "-" .. layer, value ~= "" and value or nil)
+            cast:SetAttribute("spell-" .. face .. "-" .. layer, ResolveSpell(value))
         end
     end
     return true
@@ -472,6 +507,7 @@ local readRaid = [=[
 
 SecureHandlerWrapScript(cast, "OnClick", input, [=[
     self:SetAttribute("type", nil)
+    self:SetAttribute("macrotext", nil)
     local inputOwner, event = control, "face"
     if inputOwner:GetAttribute("face-target") ~= self:GetName() then return false end
 ]=] .. readPad .. recoverOverrides .. keyDown .. readChord .. [=[
@@ -509,15 +545,8 @@ SecureHandlerWrapScript(cast, "OnClick", input, [=[
             button, stick, direction or "none", layer, unit or "-", spell or "-", result))
     end
     if result ~= "route" then return false end
-    self:SetAttribute("unit", unit)
-    self:SetAttribute("spell", spell)
-    -- shortcut: unranked English name only; leave other spell forms on their original path.
-    if type(spell) == "string" and spell:lower() == "flash heal" then
-        self:SetAttribute("macrotext", "/cast [@" .. unit .. "] Flash Heal\n/stopspelltarget")
-        self:SetAttribute("type", "macro")
-    else
-        self:SetAttribute("type", "spell")
-    end
+    self:SetAttribute("macrotext", "/cast [@" .. unit .. "] " .. spell .. "\n/stopspelltarget")
+    self:SetAttribute("type", "macro")
     return nil, true
 ]=], [=[
     self:SetAttribute("type", nil)
