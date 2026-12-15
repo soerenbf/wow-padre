@@ -43,7 +43,13 @@ function CreateFrame(_, name, parent, template)
     function frame:GetName() return name end
     function frame:RegisterForClicks(...) end
     function frame:RegisterEvent(event) self.events = self.events or {}; self.events[event] = true end
-    function frame:SetScript(event, handler) self.scripts[event] = handler end
+    function frame:SetScript(event, handler)
+        assert(not event:match("^OnGamePad"), "must not capture input")
+        if event == "OnUpdate" then assert(not template and not name, "watch must use an ordinary frame") end
+        self.scripts[event] = handler
+    end
+    function frame:EnableGamePadButton() error("diagnostics must not enable frame input") end
+    function frame:SetPropagateKeyboardInput() error("diagnostics must not change propagation") end
     function frame:SetSize(...) end
     function frame:SetFrameStrata(...) end
     function frame:SetBackdrop(...) end
@@ -70,6 +76,10 @@ function CreateFrame(_, name, parent, template)
     function frame:CallMethod(method, ...) self[method](self, ...) end
     if name then frames[name] = frame end
     return frame
+end
+function ClearOverrideBindings(owner)
+    assert(not combat, "ordinary binding cleanup during lockdown")
+    owner:ClearBindings()
 end
 function SecureHandlerSetFrameRef(frame, key, ref) frame.refs[key] = ref end
 function SetOverrideBindingClick(_, _, key, target, click) permanent[key] = { target, click } end
@@ -113,14 +123,15 @@ local function edge(key, down, prefix)
     if frame.before then
         local verdict, message = frame.before(frame, click, down)
         if verdict == false then
-            assert(not frame.attrs.type, "veto left a stale action")
+            assert(not frame.attrs.type and not frame.attrs.macrotext, "veto left a stale action")
             return false
         end
-        assert(frame.attrs.type == "spell" and frame.attrs.useOnKeyDown)
+        local macro = frame.attrs.macrotext
+        assert(frame.attrs.type == (macro and "macro" or "spell") and frame.attrs.useOnKeyDown)
         local unit, spell = frame.attrs.unit, frame.attrs.spell
         if message ~= nil then frame.after(frame, message, click, down) end
-        assert(not frame.attrs.type, "successful route left an armed action")
-        return unit, spell
+        assert(not frame.attrs.type and not frame.attrs.macrotext, "successful route left an armed action")
+        return unit, spell, macro
     end
     if frame ~= frames.PadreProofInput then
         assert(frame.template == "SecureHandlerClickTemplate" and not frame.attrs.type)
@@ -196,8 +207,8 @@ assert(not next(temporary) and not PadreProofTrace and not frames.PadreHeaderPro
 assert(castFrame.attrs["raid-casting-enabled"] == false and not inputFrame.refs.group1)
 assert(edge("PAD1", true) == nil)
 local function cast(unit, spell, prefix)
-    local routedUnit, routedSpell = edge("PAD1", true, prefix)
-    assert(routedUnit == unit and routedSpell == spell)
+    local routedUnit, routedSpell, macro = edge("PAD1", true, prefix)
+    assert(routedUnit == unit and routedSpell == spell and not macro)
     assert(edge("PAD1", false, prefix) == false, "face release must not cast")
 end
 local layers = { { false, false, "", 2061 }, { true, false, "SHIFT-", 139 },
@@ -231,16 +242,53 @@ for _, stick in ipairs({ "PADLSTICK", "PADRSTICK" }) do
     end
     edge(stick, false)
 end
+-- The unranked name takes the explicit-unit macro path regardless of case.
+PadreSettings.PAD1.base = "flash heal"
+events.scripts.OnEvent(events, "PLAYER_LOGIN")
+edge("PADLSTICK", true)
+edge("PADDUP", true)
+local function castFlashHeal(unit)
+    local routedUnit, spell, macro = edge("PAD1", true)
+    assert(routedUnit == unit and spell == "flash heal")
+    assert(macro == "/cast [@" .. unit .. "] Flash Heal\n/stopspelltarget")
+    assert(edge("PAD1", false) == false)
+end
+castFlashHeal("party1")
+missing = "party1"
+cast(false) -- No fallback to self.
+missing = nil
+edge("PADDUP", false)
+castFlashHeal("player")
+for _, binding in ipairs({ 2061, "2061", "Flash Heal(Rank 1)", "Flash Heal\n/cast Renew" }) do
+    PadreSettings.PAD1.base = binding
+    events.scripts.OnEvent(events, "PLAYER_LOGIN")
+    cast("player", binding)
+end
+PadreSettings.PAD1.base = 2061
+events.scripts.OnEvent(events, "PLAYER_LOGIN")
+edge("PADLSTICK", false)
+assert(not next(temporary) and edge("PAD1", true) == nil)
 assert(not PadreProofTrace, "disabled trace must capture nothing")
 
+local mappedReads = 0
+function C_GamePad.GetCombinedDeviceID() return 7 end
+function C_GamePad.GetDeviceMappedState(id)
+    assert(id == 7)
+    mappedReads = mappedReads + 1
+    return { buttons = buttons }
+end
 SlashCmdList.PADRE("trace on")
+assert(PadreProofTrace[1]:find("passive OnGamePadButtonUp unavailable", 1, true))
 edge("PADLTRIGGER", false); edge("PADRTRIGGER", false)
 edge("PADLSTICK", true)
 edge("PADDUP", true)
 edge("PADRSTICK", true)
 cast(false)
 assert(PadreProofTrace[#PadreProofTrace]:match("result=both%-sticks"))
+assert(mappedReads == 0)
 edge("PADRSTICK", false)
+assert(mappedReads == 1 and PadreProofTrace[#PadreProofTrace]:find(
+    "stick PADRSTICK up overrides=on mappedL3=true mappedR3=false", 1, true))
 cast("party1", 2061)
 assert(edge("PAD2", true) == false)
 assert(PadreProofTrace[#PadreProofTrace]:match("result=blank%-binding"))
@@ -276,12 +324,67 @@ for _, bindings in ipairs({ temporary, permanent }) do
     for key in pairs(bindings) do assert(not key:match("SHOULDER") and not key:match("TRIGGER")) end
 end
 SlashCmdList.PADRE("trace off")
-local last = PadreProofTrace[#PadreProofTrace]
+local last, reads = PadreProofTrace[#PadreProofTrace], mappedReads
 edge("PADLSTICK", false)
-assert(not next(temporary) and PadreProofTrace[#PadreProofTrace] == last)
+assert(not next(temporary) and PadreProofTrace[#PadreProofTrace] == last and mappedReads == reads)
 assert(edge("PADDUP", false) == nil and edge("PAD1", true) == nil)
 
--- A physical release without its secure click leaves overrides installed until intercepted input.
+local function update(elapsed)
+    for _, frame in ipairs(allFrames) do
+        if frame.scripts.OnUpdate then frame.scripts.OnUpdate(frame, elapsed) end
+    end
+end
+
+-- The peace-only watch reads only while active and disarms after recovery.
+SlashCmdList.PADRE("trace on")
+reads = mappedReads
+update(1)
+assert(mappedReads == reads)
+edge("PADLSTICK", true)
+update(0.01)
+assert(mappedReads == reads, "do not sample every frame")
+update(0.1)
+assert(mappedReads == reads + 1 and next(temporary), "L3 still held")
+buttons[indexes.PADLSTICK] = false -- Lost secure L3-up.
+buttons[indexes.PADRSTICK] = true
+update(0.1)
+assert(next(temporary) and inputFrame.attrs.PADLSTICK, "R3 still physically held")
+buttons[indexes.PADRSTICK] = nil
+update(0.1)
+assert(next(temporary) and inputFrame.attrs.PADLSTICK, "unknown R3")
+buttons[indexes.PADRSTICK] = false
+local mappedState = C_GamePad.GetDeviceMappedState
+C_GamePad.GetDeviceMappedState = function() return nil end
+update(0.1)
+assert(next(temporary) and inputFrame.attrs.PADLSTICK, "unknown mapped state")
+C_GamePad.GetDeviceMappedState = mappedState
+update(0.1)
+assert(not next(temporary) and inputFrame.attrs.PADLSTICK == false and inputFrame.attrs.PADRSTICK == false)
+assert(PadreProofTrace[#PadreProofTrace]:find("proactive-recovery overrides=off mappedL3=false mappedR3=false", 1, true))
+assert(edge("PAD1", true) == nil, "next face press is not intercepted")
+reads = mappedReads
+update(1)
+assert(mappedReads == reads)
+
+-- A watch armed before lockdown must not sample or clear, and resumes on regen.
+SlashCmdList.PADRE("trace off")
+edge("PADLSTICK", true)
+combat = true
+buttons[indexes.PADLSTICK] = false
+update(1)
+assert(mappedReads == reads and next(temporary) and inputFrame.attrs.PADLSTICK)
+combat = false
+events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
+update(0.1)
+assert(mappedReads == reads + 1 and not next(temporary), "watch works without tracing")
+edge("PADLSTICK", true)
+cast("player", 2061)
+edge("PADLSTICK", false)
+reads = mappedReads
+update(1)
+assert(mappedReads == reads and not next(temporary), "normal release needs no watch read")
+
+-- In combat, a missed secure release still recovers on intercepted input.
 combat = true
 SlashCmdList.PADRE("trace on")
 for _, recovery in ipairs({ { "PADDUP", true }, { "PADDUP", false }, { "PAD1", true }, { "PAD1", false }, { "PADRSTICK", false } }) do
@@ -292,6 +395,9 @@ for _, recovery in ipairs({ { "PADDUP", true }, { "PADDUP", false }, { "PAD1", t
     local key, down = recovery[1], recovery[2]
     if key == "PADRSTICK" then edge(key, true) end
     buttons[indexes.PADLSTICK] = false -- Lost L3-up: no dispatch to the input handler.
+    reads = mappedReads
+    update(1)
+    assert(mappedReads == reads and next(temporary) and inputFrame.attrs.PADLSTICK)
     buttons[indexes.PADRSTICK] = nil
     assert(edge("PAD1", true) == false and next(temporary) and inputFrame.attrs.PADLSTICK)
     local readState = GetGamePadState
@@ -302,7 +408,8 @@ for _, recovery in ipairs({ { "PADDUP", true }, { "PADDUP", false }, { "PAD1", t
     if key == "PADRSTICK" then buttons[indexes.PADRSTICK] = true end
     assert(edge(key, down) == false, "recovery consumes the intercepted edge without casting")
     assert(not next(temporary) and not inputFrame.attrs.PADLSTICK and not inputFrame.attrs.PADRSTICK)
-    assert(PadreProofTrace[#PadreProofTrace]:find("recovery " .. key .. " overrides=off", 1, true))
+    assert(PadreProofTrace[#PadreProofTrace]:find(
+        "recovery " .. key .. " overrides=off mappedL3=false mappedR3=false", 1, true))
     assert(edge("PADDUP", false) == nil and edge("PAD1", true) == nil)
     edge("PADLSTICK", true, "CTRL-SHIFT-")
     cast("player", 2061)
