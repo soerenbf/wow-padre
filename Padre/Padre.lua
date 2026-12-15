@@ -104,10 +104,13 @@ end
 
 local function ApplySettings(settings)
     if InCombatLockdown() then return false end
+    cast:SetAttribute("focus-enabled", settings.focusEnabled == true)
     for _, face in ipairs(faces) do
         for _, layer in ipairs(layers) do
             local value = type(settings[face]) == "table" and settings[face][layer] or nil
+            local harm = type(settings.harm) == "table" and type(settings.harm[face]) == "table" and settings.harm[face][layer] or nil
             cast:SetAttribute("spell-" .. face .. "-" .. layer, ResolveSpell(value))
+            cast:SetAttribute("harm-spell-" .. face .. "-" .. layer, ResolveSpell(harm))
         end
     end
     return true
@@ -136,7 +139,7 @@ ShowSettings = function()
     if not settingsWindow then
         local window = CreateFrame("Frame", "PadreSettingsWindow", UIParent, "BackdropTemplate")
         settingsWindow = window
-        window:SetSize(700, 340)
+        window:SetSize(820, 490)
         window:SetPoint("CENTER")
         window:SetFrameStrata("DIALOG")
         window:SetBackdrop({ bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background", edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border", edgeSize = 32, insets = { left = 8, right = 8, top = 8, bottom = 8 } })
@@ -147,10 +150,17 @@ ShowSettings = function()
         window:SetScript("OnDragStop", window.StopMovingOrSizing)
         local title = window:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
         title:SetPoint("TOP", 0, -20)
-        title:SetText("Padre spell bindings")
+        title:SetText("Bindings")
         local help = window:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         help:SetPoint("TOP", 0, -48)
-        help:SetText("Spell name or ID; blank disables binding. Shared by L3 and R3. Save outside combat.")
+        help:SetText("Spell name or ID; blank disables binding. Save outside combat.")
+        local focusEnabled = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
+        focusEnabled:SetSize(24, 24)
+        focusEnabled:SetPoint("BOTTOMLEFT", 40, 90)
+        local focusLabel = window:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        focusLabel:SetPoint("LEFT", focusEnabled, "RIGHT", 4, 0)
+        focusLabel:SetText("Enable focus casting")
+        window.focusEnabled = focusEnabled
         local highestRank = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
         highestRank:SetSize(24, 24)
         highestRank:SetPoint("BOTTOMLEFT", 40, 62)
@@ -158,26 +168,31 @@ ShowSettings = function()
         rankLabel:SetPoint("LEFT", highestRank, "RIGHT", 4, 0)
         rankLabel:SetText("Use highest known rank for dropped spells (unchecked: exact rank)")
         window.highestRank = highestRank
-        window.boxes = {}
+        window.boxes, window.harmBoxes = {}, {}
         for column, layer in ipairs(layers) do
             local label = window:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-            label:SetPoint("TOPLEFT", 95 + (column - 1) * 145, -78)
+            label:SetPoint("TOPLEFT", 145 + (column - 1) * 165, -78)
             label:SetText(({ "Base", "L2", "R2", "L2 + R2" })[column])
         end
         for row, face in ipairs(faces) do
             local label = window:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-            label:SetPoint("TOPLEFT", 40, -110 - (row - 1) * 40)
+            label:SetPoint("TOPLEFT", 30, -111 - (row - 1) * 70)
             label:SetText(({ "A", "B", "X", "Y" })[row])
-            window.boxes[face] = {}
-            for column, layer in ipairs(layers) do
-                local box = CreateFrame("EditBox", nil, window, "InputBoxTemplate")
-                box:SetSize(125, 24)
-                box:SetPoint("TOPLEFT", 95 + (column - 1) * 145, -104 - (row - 1) * 40)
-                box:SetAutoFocus(false)
-                box:SetScript("OnReceiveDrag", function(self) ReceiveSpell(self, highestRank:GetChecked()) end)
-                box:SetScript("OnEscapePressed", box.ClearFocus)
-                box:SetScript("OnEnterPressed", box.ClearFocus)
-                window.boxes[face][layer] = box
+            window.boxes[face], window.harmBoxes[face] = {}, {}
+            for kind, boxes in ipairs({ window.boxes, window.harmBoxes }) do
+                local kindLabel = window:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                kindLabel:SetPoint("TOPLEFT", 55, -108 - (row - 1) * 70 - (kind - 1) * 30)
+                kindLabel:SetText(kind == 1 and "Help" or "Harm")
+                for column, layer in ipairs(layers) do
+                    local box = CreateFrame("EditBox", nil, window, "InputBoxTemplate")
+                    box:SetSize(140, 24)
+                    box:SetPoint("TOPLEFT", 145 + (column - 1) * 165, -102 - (row - 1) * 70 - (kind - 1) * 30)
+                    box:SetAutoFocus(false)
+                    box:SetScript("OnReceiveDrag", function(self) ReceiveSpell(self, highestRank:GetChecked()) end)
+                    box:SetScript("OnEscapePressed", box.ClearFocus)
+                    box:SetScript("OnEnterPressed", box.ClearFocus)
+                    boxes[face][layer] = box
+                end
             end
         end
         local save = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
@@ -189,12 +204,15 @@ ShowSettings = function()
                 print("Padre: settings not saved; leave combat first.")
                 return
             end
-            local settings = { highestRankOnDrop = not not highestRank:GetChecked() }
+            local settings = { highestRankOnDrop = not not highestRank:GetChecked(),
+                focusEnabled = not not focusEnabled:GetChecked(), harm = {} }
             for _, face in ipairs(faces) do
-                settings[face] = {}
+                settings[face], settings.harm[face] = {}, {}
                 for _, layer in ipairs(layers) do
-                    local text = window.boxes[face][layer]:GetText():match("^%s*(.-)%s*$")
-                    if text ~= "" then settings[face][layer] = tonumber(text) or text end
+                    for _, pair in ipairs({ { window.boxes, settings }, { window.harmBoxes, settings.harm } }) do
+                        local text = pair[1][face][layer]:GetText():match("^%s*(.-)%s*$")
+                        if text ~= "" then pair[2][face][layer] = tonumber(text) or text end
+                    end
                 end
             end
             if ApplySettings(settings) then
@@ -213,8 +231,12 @@ ShowSettings = function()
         for _, layer in ipairs(layers) do
             local value = type(PadreSettings) == "table" and type(PadreSettings[face]) == "table" and PadreSettings[face][layer]
             settingsWindow.boxes[face][layer]:SetText(value and tostring(value) or "")
+            local harm = type(PadreSettings) == "table" and type(PadreSettings.harm) == "table"
+                and type(PadreSettings.harm[face]) == "table" and PadreSettings.harm[face][layer]
+            settingsWindow.harmBoxes[face][layer]:SetText(harm and tostring(harm) or "")
         end
     end
+    settingsWindow.focusEnabled:SetChecked(type(PadreSettings) == "table" and PadreSettings.focusEnabled == true)
     settingsWindow.highestRank:SetChecked(type(PadreSettings) ~= "table" or PadreSettings.highestRankOnDrop ~= false)
     settingsWindow:Show()
 end

@@ -142,8 +142,10 @@ assert(type(PadreSettings) == "table")
 for _, face in ipairs({ "PAD1", "PAD2", "PAD3", "PAD4" }) do
     for _, layer in ipairs({ "base", "L2", "R2", "both" }) do
         assert(castFrame.attrs["spell-" .. face .. "-" .. layer] == nil)
+        assert(castFrame.attrs["harm-spell-" .. face .. "-" .. layer] == nil)
     end
 end
+assert(castFrame.attrs["focus-enabled"] == false)
 PadreSettings = { PAD1 = { base = 2061, L2 = 139, R2 = 2054, both = 17 } }
 events.scripts.OnEvent(events, "PLAYER_LOGIN")
 local input = snippet("self, button, down", inputFrame.attrs._onclick)
@@ -181,7 +183,9 @@ end
 SlashCmdList.PADRE("")
 local window = assert(frames.PadreSettingsWindow)
 local dropField = window.boxes.PAD1.base
-assert(window.highestRank:GetChecked())
+local harmField = window.harmBoxes.PAD1.base
+assert(window.highestRank:GetChecked() and not window.focusEnabled:GetChecked())
+assert(dropField:GetText() == "2061" and harmField:GetText() == "")
 local cursorKind, cleared = "item", false
 function GetCursorInfo() return cursorKind, 4, "spell", 2061 end
 function ClearCursor() cleared = true end
@@ -195,6 +199,9 @@ window.highestRank:SetChecked(false)
 cleared = false
 dropField.scripts.OnReceiveDrag(dropField)
 assert(dropField:GetText() == "2061" and cleared, "unchecked drop stores the exact rank ID")
+cleared = false
+harmField.scripts.OnReceiveDrag(harmField)
+assert(harmField:GetText() == "2061" and cleared, "harm accepts exact-rank drops while disabled")
 local save
 for _, frame in ipairs(allFrames) do if frame.parent == window and frame.text == "Save" then save = frame end end
 assert(save)
@@ -203,11 +210,17 @@ local layerNames = { "base", "L2", "R2", "both" }
 for i, face in ipairs(names) do
     for j, layer in ipairs(layerNames) do window.boxes[face][layer]:SetText(tostring(1000 + i * 10 + j)) end
 end
+window.focusEnabled:SetChecked(true)
 combat = true
 save.scripts.OnClick()
 assert(PadreSettings.PAD1.base == 2061 and castFrame.attrs["spell-PAD1-base"] == "Flash Heal(Rank 1)")
+assert(PadreSettings.harm == nil and PadreSettings.focusEnabled == nil)
+assert(castFrame.attrs["harm-spell-PAD1-base"] == nil and castFrame.attrs["focus-enabled"] == false)
 combat = false
+window.focusEnabled:SetChecked(false)
 save.scripts.OnClick()
+assert(PadreSettings.harm.PAD1.base == 2061 and PadreSettings.focusEnabled == false)
+assert(castFrame.attrs["harm-spell-PAD1-base"] == "Flash Heal(Rank 1)" and castFrame.attrs["focus-enabled"] == false)
 for i, face in ipairs(names) do
     for j, layer in ipairs(layerNames) do
         local value = 1000 + i * 10 + j
@@ -218,18 +231,32 @@ end
 -- Clearing a field persists a blank and clears its protected attribute.
 SlashCmdList.PADRE("settings")
 assert(window.boxes.PAD4.both:GetText() == "1044")
+assert(window.harmBoxes.PAD1.base:GetText() == "2061" and not window.focusEnabled:GetChecked())
 assert(PadreSettings.highestRankOnDrop == false and not window.highestRank:GetChecked())
+window.focusEnabled:SetChecked(true)
+window.harmBoxes.PAD2.L2:SetText("Renew; /cast Heal")
 window.boxes.PAD4.both:SetText("  ")
 save.scripts.OnClick()
 assert(PadreSettings.PAD4.both == nil and castFrame.attrs["spell-PAD4-both"] == nil)
+assert(PadreSettings.focusEnabled and castFrame.attrs["focus-enabled"] == true)
+assert(PadreSettings.harm.PAD2.L2 == "Renew; /cast Heal" and castFrame.attrs["harm-spell-PAD2-L2"] == nil)
+SlashCmdList.PADRE("settings")
+assert(window.focusEnabled:GetChecked() and window.harmBoxes.PAD2.L2:GetText() == "Renew; /cast Heal")
+window.harmBoxes.PAD1.base:SetText(" ")
+save.scripts.OnClick()
+assert(PadreSettings.harm.PAD1.base == nil and castFrame.attrs["harm-spell-PAD1-base"] == nil)
 -- Reload-style application replaces stale protected values, including cleared slots.
 castFrame.attrs["spell-PAD4-both"] = 1044
+castFrame.attrs["harm-spell-PAD1-base"] = "stale"
+castFrame.attrs["focus-enabled"] = false
 combat = true
 events.scripts.OnEvent(events, "PLAYER_LOGIN")
 assert(castFrame.attrs["spell-PAD4-both"] == 1044)
+assert(castFrame.attrs["harm-spell-PAD1-base"] == "stale" and castFrame.attrs["focus-enabled"] == false)
 combat = false
 events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
 assert(castFrame.attrs["spell-PAD4-both"] == nil)
+assert(castFrame.attrs["harm-spell-PAD1-base"] == nil and castFrame.attrs["focus-enabled"] == true)
 PadreSettings = { PAD1 = { base = 2061, L2 = 139, R2 = 2054, both = 17 } }
 events.scripts.OnEvent(events, "PLAYER_LOGIN")
 assert(not castFrame.attrs["spell-PAD2-base"])
