@@ -48,8 +48,6 @@ function CreateFrame(_, name, parent, template)
         if event == "OnUpdate" then assert(not template and not name, "watch must use an ordinary frame") end
         self.scripts[event] = handler
     end
-    function frame:EnableGamePadButton() error("diagnostics must not enable frame input") end
-    function frame:SetPropagateKeyboardInput() error("diagnostics must not change propagation") end
     function frame:SetSize(...) end
     function frame:SetFrameStrata(...) end
     function frame:SetBackdrop(...) end
@@ -278,7 +276,6 @@ function C_GamePad.GetDeviceMappedState(id)
     return { buttons = buttons }
 end
 SlashCmdList.PADRE("trace on")
-assert(PadreProofTrace[1]:find("passive OnGamePadButtonUp unavailable", 1, true))
 edge("PADLTRIGGER", false); edge("PADRTRIGGER", false)
 edge("PADLSTICK", true)
 edge("PADDUP", true)
@@ -287,8 +284,8 @@ cast(false)
 assert(PadreProofTrace[#PadreProofTrace]:match("result=both%-sticks"))
 assert(mappedReads == 0)
 edge("PADRSTICK", false)
-assert(mappedReads == 1 and PadreProofTrace[#PadreProofTrace]:find(
-    "stick PADRSTICK up overrides=on mappedL3=true mappedR3=false", 1, true))
+assert(mappedReads == 0 and PadreProofTrace[#PadreProofTrace]:find(
+    "stick PADRSTICK up overrides=on", 1, true))
 cast("party1", 2061)
 assert(edge("PAD2", true) == false)
 assert(PadreProofTrace[#PadreProofTrace]:match("result=blank%-binding"))
@@ -360,7 +357,7 @@ assert(next(temporary) and inputFrame.attrs.PADLSTICK, "unknown mapped state")
 C_GamePad.GetDeviceMappedState = mappedState
 update(0.1)
 assert(not next(temporary) and inputFrame.attrs.PADLSTICK == false and inputFrame.attrs.PADRSTICK == false)
-assert(PadreProofTrace[#PadreProofTrace]:find("proactive-recovery overrides=off mappedL3=false mappedR3=false", 1, true))
+assert(PadreProofTrace[#PadreProofTrace]:find("proactive-recovery overrides=off", 1, true))
 assert(edge("PAD1", true) == nil, "next face press is not intercepted")
 reads = mappedReads
 update(1)
@@ -409,7 +406,7 @@ for _, recovery in ipairs({ { "PADDUP", true }, { "PADDUP", false }, { "PAD1", t
     assert(edge(key, down) == false, "recovery consumes the intercepted edge without casting")
     assert(not next(temporary) and not inputFrame.attrs.PADLSTICK and not inputFrame.attrs.PADRSTICK)
     assert(PadreProofTrace[#PadreProofTrace]:find(
-        "recovery " .. key .. " overrides=off mappedL3=false mappedR3=false", 1, true))
+        "recovery " .. key .. " overrides=off", 1, true))
     assert(edge("PADDUP", false) == nil and edge("PAD1", true) == nil)
     edge("PADLSTICK", true, "CTRL-SHIFT-")
     cast("player", 2061)

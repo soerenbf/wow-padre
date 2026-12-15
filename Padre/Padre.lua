@@ -1,24 +1,8 @@
 local tracing = false
 local traceLimit = 200
-local indexes = {}
-
-local function MappedButtons()
-    local id = C_GamePad.GetCombinedDeviceID and C_GamePad.GetCombinedDeviceID()
-    local state = id and C_GamePad.GetDeviceMappedState and C_GamePad.GetDeviceMappedState(id)
-    return state and state.buttons
-end
 
 local function Record(_, event, detail)
     if not tracing then return end
-    if event == "recovery" or (event == "stick" and detail:find(" up ", 1, true)) then
-        local buttons = MappedButtons()
-        if buttons then
-            detail = detail .. " mappedL3=" .. tostring(buttons[indexes.PADLSTICK])
-                .. " mappedR3=" .. tostring(buttons[indexes.PADRSTICK])
-        else
-            detail = detail .. " mapped=unavailable"
-        end
-    end
     local trace = PadreProofTrace
     if #trace >= traceLimit then table.remove(trace, 1) end
     trace[#trace + 1] = ("%.3f %s %s %s"):format(GetTime(), InCombatLockdown() and "combat" or "peace", event, detail)
@@ -30,7 +14,6 @@ SlashCmdList.PADRE = function(message)
     if message == "trace on" then
         PadreProofTrace = {}
         tracing = true
-        Record(nil, "diagnostics", "passive OnGamePadButtonUp unavailable; mapped state sampled on secure edges and during the out-of-combat release watch")
         print("Padre: recording the last 200 routing events. /reload saves the trace and stops recording.")
     elseif message == "trace off" then
         tracing = false
@@ -52,6 +35,7 @@ local directions = { "PADDUP", "PADDRIGHT", "PADDDOWN", "PADDLEFT" }
 local faces = { "PAD1", "PAD2", "PAD3", "PAD4" }
 -- A trigger may also be a keyboard modifier; keep every stick release reachable.
 local prefixes = { "", "SHIFT-", "CTRL-", "ALT-", "CTRL-SHIFT-", "ALT-SHIFT-", "CTRL-ALT-", "CTRL-ALT-SHIFT-" }
+local indexes = {}
 for _, keys in ipairs({ sticks, triggers, directions }) do
     for _, key in ipairs(keys) do
         local index = C_GamePad and C_GamePad.ButtonBindingToIndex and C_GamePad.ButtonBindingToIndex(key)
@@ -215,7 +199,9 @@ local function CheckRelease(self, elapsed)
     self.elapsed = self.elapsed + elapsed
     if self.elapsed < 0.1 then return end
     self.elapsed = 0
-    local buttons = MappedButtons()
+    local id = C_GamePad.GetCombinedDeviceID()
+    local state = id and C_GamePad.GetDeviceMappedState(id)
+    local buttons = state and state.buttons
     if not buttons or buttons[indexes.PADLSTICK] ~= false or buttons[indexes.PADRSTICK] ~= false then return end
 
     -- Restricted ClearBindings uses ClearOverrideBindings on the same owner.
@@ -223,7 +209,7 @@ local function CheckRelease(self, elapsed)
     input:SetAttribute("PADLSTICK", false)
     input:SetAttribute("PADRSTICK", false)
     self:SetScript("OnUpdate", nil)
-    Record(nil, "proactive-recovery", "overrides=off mappedL3=false mappedR3=false")
+    Record(nil, "proactive-recovery", "overrides=off")
 end
 
 input.StartReleaseWatch = function()
