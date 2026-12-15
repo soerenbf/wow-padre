@@ -363,7 +363,13 @@ local readChord = [=[
     if l3 == nil or r3 == nil or layer == "unknown" then
         result = "pad-state-unavailable"
     elseif stick == "both" then
-        result = "both-sticks"
+        if event ~= "face" or not self:GetAttribute("focus-enabled") then
+            result = "both-sticks"
+        elseif not inputOwner:GetAttribute("PADLSTICK") or not inputOwner:GetAttribute("PADRSTICK") then
+            result = "stick-state-mismatch"
+        elseif not result and direction then
+            result = "focus-direction-held"
+        end
     elseif stick == "none" then
         result = "no-stick"
     elseif not inputOwner:GetAttribute(l3 and "PADLSTICK" or "PADRSTICK")
@@ -533,41 +539,49 @@ SecureHandlerWrapScript(cast, "OnClick", input, [=[
     local inputOwner, event = control, "face"
     if inputOwner:GetAttribute("face-target") ~= self:GetName() then return false end
 ]=] .. readPad .. recoverOverrides .. keyDown .. readChord .. [=[
-    local unit, spell
+    local unit, spell, clause
     if not result then
-        local groupMode = PlayerInGroup and (PlayerInGroup() or "solo")
-        spell = self:GetAttribute("spell-" .. button .. "-" .. layer)
-        if not spell then
+        local binding = button .. "-" .. layer
+        spell = self:GetAttribute("spell-" .. binding)
+        if stick == "both" then
+            local harm = self:GetAttribute("harm-spell-" .. binding)
+            if spell then clause = "[@focus,help] " .. spell end
+            if harm then clause = (clause and clause .. "; " or "") .. "[@focus,harm] " .. harm end
+            unit, result = "focus", clause and "route" or "blank-binding"
+        elseif not spell then
             result = "blank-binding"
-        elseif groupMode == "raid" then
-            if l3 and not directionIndex then
-                unit = "player"
-            else
-                local group, slot, snapshot, selfUnit
-            ]=] .. readRaid .. [=[
-            end
-        elseif groupMode == "solo" or groupMode == "party" then
-            if l3 and not directionIndex then
-                unit = "player"
-            elseif l3 and groupMode == "party" then
-                unit = "party" .. directionIndex
-            end
         else
-            result = "group-state-unavailable"
-        end
-        if not result then
-            if not unit then result = "no-recipient"
-            elseif not UnitExists(unit) then result = "unit-missing"
-            else result = "route"
+            local groupMode = PlayerInGroup and (PlayerInGroup() or "solo")
+            if groupMode == "raid" then
+                if l3 and not directionIndex then
+                    unit = "player"
+                else
+                    local group, slot, snapshot, selfUnit
+                ]=] .. readRaid .. [=[
+                end
+            elseif groupMode == "solo" or groupMode == "party" then
+                if l3 and not directionIndex then
+                    unit = "player"
+                elseif l3 and groupMode == "party" then
+                    unit = "party" .. directionIndex
+                end
+            else
+                result = "group-state-unavailable"
+            end
+            if not result then
+                if not unit then result = "no-recipient"
+                elseif not UnitExists(unit) then result = "unit-missing"
+                else clause, result = "[@" .. unit .. "] " .. spell, "route"
+                end
             end
         end
     end
     if self.CallMethod then
         self:CallMethod("Record", "face", format("%s stick=%s direction=%s layer=%s unit=%s spell=%s result=%s",
-            button, stick, direction or "none", layer, unit or "-", spell or "-", result))
+            button, stick, direction or "none", layer, unit or "-", (stick == "both" and clause or spell) or "-", result))
     end
     if result ~= "route" then return false end
-    self:SetAttribute("macrotext", "/cast [@" .. unit .. "] " .. spell .. "\n/stopspelltarget")
+    self:SetAttribute("macrotext", "/cast " .. clause .. "\n/stopspelltarget")
     self:SetAttribute("type", "macro")
     return nil, true
 ]=], [=[

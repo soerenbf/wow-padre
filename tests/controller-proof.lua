@@ -162,12 +162,10 @@ local function edge(key, down, prefix)
             return false
         end
         local macro = frame.attrs.macrotext
-        assert(frame.attrs.type == "macro" and frame.attrs.useOnKeyDown)
-        local unit, spell = macro:match("^/cast %[@(%w+)%] ([^\n]+)\n/stopspelltarget$")
-        assert(unit and spell, "expected one explicit unit cast and trailing cleanup")
+        assert(frame.attrs.type == "macro" and frame.attrs.useOnKeyDown and type(macro) == "string")
         if message ~= nil then frame.after(frame, message, click, down) end
         assert(not frame.attrs.type and not frame.attrs.macrotext, "successful route left an armed action")
-        return unit, spell
+        return macro
     end
     if frame ~= frames.PadreProofInput then
         assert(frame.template == "SecureHandlerClickTemplate" and not frame.attrs.type)
@@ -264,11 +262,15 @@ assert(not castFrame.attrs["spell-PAD2-base"])
 assert(not next(temporary) and not PadreProofTrace and not frames.PadreHeaderProbe)
 assert(not inputFrame.refs.group1)
 assert(edge("PAD1", true) == nil)
+local function castMacro(face, prefix, clause)
+    local expected = clause and "/cast " .. clause .. "\n/stopspelltarget"
+    local macro = edge(face, true, prefix)
+    assert(macro == expected, "unexpected action for " .. (prefix or "") .. face .. ": " .. tostring(macro))
+    assert(edge(face, false, prefix) == false, "face release must not cast")
+end
 local function cast(unit, spell, prefix)
-    local routedUnit, routedSpell = edge("PAD1", true, prefix)
     local token = type(spell) == "number" and spellToken(spells[spell]) or spell
-    assert(routedUnit == unit and routedSpell == token)
-    assert(edge("PAD1", false, prefix) == false, "face release must not cast")
+    castMacro("PAD1", prefix, unit and "[@" .. unit .. "] " .. token)
 end
 local layers = { { false, false, "", 2061 }, { true, false, "SHIFT-", 139 },
     { false, true, "CTRL-", 2054 }, { true, true, "CTRL-SHIFT-", 17 } }
@@ -485,6 +487,75 @@ PlayerInGroup = playerInGroup
 edge("PADLSTICK", false)
 assert(not next(temporary))
 group = "party"
+
+-- Check macro text, not focus reactions or execution. Raid has no headers yet.
+local focusHarm = { base = 6074, L2 = 9472, R2 = 7000, both = 2054 }
+PadreSettings.focusEnabled = true
+PadreSettings.PAD2 = { base = 139 }
+PadreSettings.harm = { PAD1 = focusHarm, PAD3 = { base = 7000 } }
+events.scripts.OnEvent(events, "PLAYER_LOGIN")
+combat = true
+for _, mode in ipairs({ "solo", "party", "raid" }) do
+    group = mode ~= "solo" and mode or nil
+    events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+    assert(not inputFrame.refs.group1 and not inputFrame.refs["raid-self"])
+    for _, first in ipairs({ "PADLSTICK", "PADRSTICK" }) do
+        local second = first == "PADLSTICK" and "PADRSTICK" or "PADLSTICK"
+        for i, layer in ipairs(layers) do
+            edge("PADLTRIGGER", layer[1]); edge("PADRTRIGGER", layer[2])
+            edge(first, true, layer[3]); edge(second, true, layer[3])
+            castMacro("PAD1", layer[3], "[@focus,help] " .. spellToken(spells[layer[4]]) ..
+                "; [@focus,harm] " .. spellToken(spells[focusHarm[layerNames[i]]]))
+            edge(second, false, layer[3]); edge(first, false, layer[3])
+            assert(not next(temporary))
+        end
+    end
+end
+edge("PADLTRIGGER", false); edge("PADRTRIGGER", false)
+combat, group = false, "party"
+
+local function blockedFocus(face)
+    castFrame.attrs.type, castFrame.attrs.macrotext = "macro", "/cast [@focus,help] Renew(Rank 1)"
+    castMacro(face or "PAD1", nil, false)
+end
+for seat = 2, #directions do
+    local direction = directions[seat]
+    edge(direction, true) -- D-pad first: no overridden direction edge yet.
+    edge("PADLSTICK", true); edge("PADRSTICK", true)
+    blockedFocus()
+    edge(direction, false)
+    edge("PADRSTICK", false); edge("PADLSTICK", false)
+end
+edge("PADLSTICK", true); edge("PADRSTICK", true)
+castMacro("PAD2", nil, "[@focus,help] Renew(Rank 1)")
+castMacro("PAD3", nil, "[@focus,harm] Unranked")
+blockedFocus("PAD4") -- Both slots blank.
+for _, stick in ipairs({ "PADLSTICK", "PADRSTICK" }) do
+    buttons[indexes[stick]] = false -- Lost release: tracked both, physical one.
+    blockedFocus()
+    buttons[indexes[stick]] = nil
+    blockedFocus()
+    buttons[indexes[stick]] = true
+    inputFrame.attrs[stick] = false -- Lost press: physical both, tracked one.
+    blockedFocus()
+    inputFrame.attrs[stick] = true
+end
+buttons[indexes.PADDUP] = nil
+blockedFocus()
+buttons[indexes.PADDUP] = false
+buttons[indexes.PADLTRIGGER] = nil
+blockedFocus()
+buttons[indexes.PADLTRIGGER] = false
+edge("PADRSTICK", false); edge("PADLSTICK", false)
+
+PadreSettings.focusEnabled = false
+events.scripts.OnEvent(events, "PLAYER_LOGIN")
+edge("PADRSTICK", true); edge("PADLSTICK", true)
+blockedFocus() -- Directionless and both spells configured, but opt-in off.
+edge("PADLSTICK", false); edge("PADRSTICK", false)
+PadreSettings.focusEnabled = true
+events.scripts.OnEvent(events, "PLAYER_LOGIN")
+
 -- Probe mode has a different, actionless click target, even on a failed secure read.
 combat = true
 SlashCmdList.PADRE("probe on")
@@ -600,6 +671,7 @@ header(2).shown = false
 probePress("result=header-unavailable")
 header(2).shown = true
 edge("PADLSTICK", true)
+assert(castFrame.attrs["focus-enabled"] == true)
 probePress("result=both-sticks")
 edge("PADRSTICK", false)
 
@@ -626,17 +698,24 @@ assert(not next(temporary) and edge("PAD1", true) == nil)
 inputFrame.attrs["face-target"] = castFrame:GetName()
 mockSlots(1, "raid1", "raid4", "raid6", "raid8", "raid10")
 mockSlots(2, "raid2", "raid3", "raid5", "raid7", "raid9")
-for _, column in ipairs(columns) do
-    edge(column[1], true)
-    for seat, direction in ipairs(directions) do
-        if direction then edge(direction, true) end
-        cast(column[seat + 1], 2061)
-        if direction then edge(direction, false) end
+for _, enabled in ipairs({ true, false }) do
+    combat = false
+    PadreSettings.focusEnabled = enabled
+    events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
+    assert(castFrame.attrs["focus-enabled"] == enabled)
+    combat = true
+    for _, column in ipairs(columns) do
+        edge(column[1], true)
+        for seat, direction in ipairs(directions) do
+            if direction then edge(direction, true) end
+            cast(column[seat + 1], 2061)
+            if direction then edge(direction, false) end
+        end
+        edge("PADDUP", true)
+        castLayers(column[3])
+        edge("PADDUP", false)
+        edge(column[1], false)
     end
-    edge("PADDUP", true)
-    castLayers(column[3])
-    edge("PADDUP", false)
-    edge(column[1], false)
 end
 
 -- Every face/layer resolves identically on either stick; blank never falls back.
@@ -653,10 +732,8 @@ for _, column in ipairs(columns) do
     for i, face in ipairs(names) do
         for j, layer in ipairs(layers) do
             edge("PADLTRIGGER", layer[1]); edge("PADRTRIGGER", layer[2])
-            local unit, spell = edge(face, true, layer[3])
-            if i == 4 and j == 4 then assert(unit == false and spell == nil)
-            else assert(unit == column[2] and spell == spellToken(spells[1000 + i * 10 + j])) end
-            assert(edge(face, false, layer[3]) == false)
+            local clause = not (i == 4 and j == 4) and "[@" .. column[2] .. "] " .. spellToken(spells[1000 + i * 10 + j])
+            castMacro(face, layer[3], clause)
         end
     end
     edge("PADLTRIGGER", false); edge("PADRTRIGGER", false)
@@ -791,4 +868,4 @@ cast("raid5", 2061)
 edge("PADDUP", false)
 edge("PADLSTICK", false)
 
-print("controller-proof: passed (mocked normal routing, automatic raid setup, subgroup slots, no-cast probe, exact raid self name and retry)")
+print("controller-proof: passed (mocked normal and focus routing, automatic raid setup, subgroup slots, no-cast probe, exact raid self name and retry)")
