@@ -455,7 +455,7 @@ events:SetScript("OnEvent", function(_, event)
     PrepareRaidHeaders()
 end)
 
--- Shared by the action and no-cast probe. Nothing from Record or RecordProbe feeds this snippet.
+-- Shared by the action, no-cast probe, and seat readback. No readback feeds routing.
 local checkRaidToken = [=[
     local index = type(token) == "string" and tonumber(token:match("^raid([1-9]%d?)$"))
     local status
@@ -465,7 +465,7 @@ local checkRaidToken = [=[
     elseif not UnitExists(token) then status = "unit-missing"
     end
 ]=]
-local readRaid = [=[
+local readRaidLayout = [=[
     local ownHeader = inputOwner:GetFrameRef("raid-self")
     local selfHeaderStatus = ownHeader and "hidden" or "no-header-ref"
     if ownHeader and ownHeader:IsVisible() then
@@ -508,14 +508,20 @@ local readRaid = [=[
         end
     end
 
+    local layoutStatus
+    if incomplete then
+        layoutStatus = "header-unavailable"
+    elseif selfCount ~= 1 then
+        layoutStatus = "own-subgroup-unavailable"
+    elseif populated > 2 then
+        layoutStatus = "unsupported-layout"
+    end
+]=]
+local readRaidSeat = [=[
     if l3 and not directionIndex then
         unit = "player"
-    elseif incomplete then
-        result = "header-unavailable"
-    elseif selfCount ~= 1 then
-        result = "own-subgroup-unavailable"
-    elseif populated > 2 then
-        result = "unsupported-layout"
+    elseif layoutStatus then
+        result = layoutStatus
     elseif l3 then
         group, slot = own, directionIndex
         if slot >= selfSlot then slot = slot + 1 end
@@ -532,6 +538,61 @@ local readRaid = [=[
         result = status
     end
 ]=]
+
+local readRaid = readRaidLayout .. readRaidSeat
+local readRaidSeats = [=[
+    if not self.CallMethod then return end
+    if not PlayerInGroup or PlayerInGroup() ~= "raid" then
+        self:CallMethod("ReceiveRaidSeats", PlayerInGroup and "not-in-raid" or "group-state-unavailable")
+        return
+    end
+    local inputOwner, selfUnit, snapshot = self
+]=] .. readRaidLayout .. [=[
+    if layoutStatus then
+        self:CallMethod("ReceiveRaidSeats", layoutStatus)
+        return
+    end
+
+    local seats = ""
+    for side = 1, (other and 2 or 1) do
+        local l3 = side == 1
+        for seat = 0, 4 do
+            local directionIndex = seat ~= 0 and seat or nil
+            local unit, result, group, slot
+        ]=] .. readRaidSeat .. [=[
+            if result and result ~= "empty" and result ~= "no-child-ref" then
+                self:CallMethod("ReceiveRaidSeats", result)
+                return
+            end
+            seats = seats .. (unit or "-") .. ","
+        end
+        if l3 then seats = seats .. ";" end
+    end
+    self:CallMethod("ReceiveRaidSeats", seats)
+]=]
+
+local function DecodeRaidSeats(row)
+    local seats = {}
+    for unit in row:gmatch("[^,]+") do seats[#seats + 1] = unit ~= "-" and unit end
+    return seats
+end
+
+-- Fresh copy in center/up/right/down/left order; false is a hole, nil R3 means no other subgroup.
+-- A failed read returns nil and a reason, never a partial or cached layout.
+function PadreGetRaidSeatSnapshot()
+    if InCombatLockdown() then return nil, "combat-lockdown" end
+    if not SecureHandlerExecute then return nil, "readback-unavailable" end
+    local seats
+    input.ReceiveRaidSeats = function(_, value) seats = value end
+    local ok = pcall(SecureHandlerExecute, input, readRaidSeats)
+    input.ReceiveRaidSeats = nil
+    if not ok or (issecretvalue and issecretvalue(seats)) or type(seats) ~= "string" then
+        return nil, "readback-unavailable"
+    end
+    local l3, r3 = seats:match("^([^;]+);([^;]*)$")
+    if not l3 then return nil, seats end
+    return { L3 = DecodeRaidSeats(l3), R3 = r3 ~= "" and DecodeRaidSeats(r3) or nil }
+end
 
 SecureHandlerWrapScript(cast, "OnClick", input, [=[
     self:SetAttribute("type", nil)

@@ -151,4 +151,21 @@ mode("unknown")
 assert(not auras.enabled)
 mode("all")
 assert(auras.enabled and auras.filter == "HARMFUL|DISPELLABLE")
-print("unit-frames proof: passed (mocked API boundary)")
+local printResult, messages = print, {}
+print = function(message) messages[#messages + 1] = message end
+mode("seats")
+assert(messages[1]:find("readback-unavailable", 1, true))
+PadreGetRaidSeatSnapshot = function() return nil, "unsupported-layout" end
+mode("seats")
+assert(messages[2]:find("unsupported-layout", 1, true))
+PadreGetRaidSeatSnapshot = function()
+    return { L3 = { "player", false, "raid2", false, false }, R3 = { "raid5", false, false, false, false } }
+end
+UnitName = function(unit) return unit == "raid2" and name or unit end
+issecretvalue = function(value) return value == name end
+mode("seats")
+assert(messages[3]:find("L3 center=player:player up=- right=raid2 down=- left=-", 1, true))
+assert(messages[4]:find("R3 center=raid5:raid5 up=- right=- down=- left=-", 1, true))
+assert(auras.enabled and auras.filter == "HARMFUL|DISPELLABLE" and card.attrs.unit == "party1")
+print = printResult
+print("unit-frames proof: passed (mocked API boundary and raid seat inspection)")

@@ -79,6 +79,10 @@ function ClearOverrideBindings(owner)
     owner:ClearBindings()
 end
 function SecureHandlerSetFrameRef(frame, key, ref) frame.refs[key] = ref end
+function SecureHandlerExecute(frame, body)
+    assert(not combat and frame == frames.PadreProofInput, "snapshot must read outside lockdown")
+    snippet("self", body)(frame)
+end
 function SetOverrideBindingClick(_, _, key, target, click) permanent[key] = { target, click } end
 function SecureHandlerWrapScript(frame, _, owner, before, after)
     control = owner
@@ -868,4 +872,66 @@ cast("raid5", 2061)
 edge("PADDUP", false)
 edge("PADLSTICK", false)
 
-print("controller-proof: passed (mocked normal and focus routing, automatic raid setup, subgroup slots, no-cast probe, exact raid self name and retry)")
+-- Seat readback preserves header order and holes, including beside self and before later occupants.
+mockSlots(1, "raid6", nil, "raid10", "raid4")
+mockSlots(2, "raid8", nil, selfUnit, "raid2")
+mockSlots(4)
+local snapshot = assert(PadreGetRaidSeatSnapshot())
+local expectedSeats = { L3 = { "player", "raid8", false, "raid2", false },
+    R3 = { "raid6", false, "raid10", "raid4", false } }
+for _, stick in ipairs({ "L3", "R3" }) do
+    assert(#snapshot[stick] == 5)
+    combat = true
+    edge(stick == "L3" and "PADLSTICK" or "PADRSTICK", true)
+    for i, direction in ipairs(directions) do
+        assert(snapshot[stick][i] == expectedSeats[stick][i])
+        if direction then edge(direction, true) end
+        cast(snapshot[stick][i], 2061)
+        if direction then edge(direction, false) end
+    end
+    edge(stick == "L3" and "PADLSTICK" or "PADRSTICK", false)
+    combat = false
+end
+snapshot.L3[2] = "raid40"
+assert(PadreGetRaidSeatSnapshot().L3[2] == "raid8", "callers must only receive fresh copies")
+assert(not next(temporary) and not frames.PadreHeaderProbe and not PadreProofTrace)
+assert(inputFrame.attrs["face-target"] == castFrame:GetName() and not castFrame.attrs.type)
+
+local function unavailable(expected)
+    local seats, reason = PadreGetRaidSeatSnapshot()
+    assert(not seats and reason == expected, tostring(reason))
+end
+mockSlots(1)
+local oneGroup = assert(PadreGetRaidSeatSnapshot())
+assert(not oneGroup.R3 and oneGroup.L3[3] == false and oneGroup.L3[4] == "raid2")
+mockSlots(1, "raid6")
+mockSlots(4, "raid4")
+unavailable("unsupported-layout")
+mockSlots(4)
+header(8).shown = false
+unavailable("header-unavailable")
+header(8).shown = true
+mockSlots("raid-self")
+unavailable("own-subgroup-unavailable")
+mockSlots("raid-self", selfUnit)
+mockSlots(1, "raid41")
+unavailable("invalid-unit")
+mockSlots(1, "raid6")
+missing = "raid6"
+unavailable("unit-missing")
+missing = nil
+assert(PadreGetRaidSeatSnapshot())
+local execute = SecureHandlerExecute
+SecureHandlerExecute = function() end -- No callback despite a previous successful read.
+unavailable("readback-unavailable")
+SecureHandlerExecute = function() error("mocked secure execution failed") end
+unavailable("readback-unavailable")
+SecureHandlerExecute = function() error("must not execute in combat") end
+combat = true
+unavailable("combat-lockdown")
+combat = false
+SecureHandlerExecute = execute
+group = "party"
+unavailable("not-in-raid")
+
+print("controller-proof: passed (mocked normal and focus routing, automatic raid setup, subgroup slots and snapshots, no-cast probe, exact raid self name and retry)")

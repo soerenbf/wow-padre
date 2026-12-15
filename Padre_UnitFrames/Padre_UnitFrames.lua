@@ -26,6 +26,30 @@ local function MakeDebuffButton(button)
     button:AddDispelTypeTexture(border, { style = Enum.CustomAuraButtonDispelTypeTextureStyle.BorderWithIcon })
 end
 
+local function InspectRaidSeats()
+    local snapshot, reason
+    if PadreGetRaidSeatSnapshot then snapshot, reason = PadreGetRaidSeatSnapshot() end
+    if not snapshot then
+        print("Padre Unit Frames: no raid seat snapshot (" .. (reason or "readback-unavailable") .. ").")
+        return
+    end
+    for _, stick in ipairs({ "L3", "R3" }) do
+        local seats = snapshot[stick]
+        if seats then
+            local labels = {}
+            for i, direction in ipairs({ "center", "up", "right", "down", "left" }) do
+                local token = seats[i]
+                local name = token and UnitName(token)
+                if issecretvalue and issecretvalue(name) then name = nil end
+                labels[i] = direction .. "=" .. (token or "-") .. (name and ":" .. name or "")
+            end
+            print("Padre Unit Frames: " .. stick .. " " .. table.concat(labels, " "))
+        else
+            print("Padre Unit Frames: " .. stick .. " has no subgroup.")
+        end
+    end
+end
+
 local function MakeCard(events)
     local card = CreateFrame("Button", "PadreUnitFramesParty1", UIParent, "SecureUnitButtonTemplate")
     card:Hide()
@@ -73,8 +97,9 @@ local function MakeCard(events)
     SlashCmdList.PADREUNITFRAMES = function(message)
         local mode = message:match("^%s*(%a+)%s*$")
         mode = mode and mode:lower()
+        if mode == "seats" then return InspectRaidSeats() end
         if not modeNames[mode] then
-            print("Padre Unit Frames: /padreuf all|mine|off")
+            print("Padre Unit Frames: /padreuf all|mine|off|seats")
             return
         end
         if filters[mode] then auras:SetAuraGroupFilterString("debuffs", filters[mode]) end
