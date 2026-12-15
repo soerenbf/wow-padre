@@ -429,6 +429,7 @@ cast("player", 2061)
 edge("PADLSTICK", false)
 SlashCmdList.PADRE("probe on")
 local probe = assert(frames.PadreHeaderProbe)
+assert(not inputFrame.refs.group1 and not inputFrame.refs["raid-self"], "probe started outside raid")
 local function header(id) return assert(inputFrame.refs[type(id) == "number" and "group" .. id or id]) end
 local function mockSlots(id, ...)
     local slots = { ... }
@@ -439,16 +440,6 @@ local function mockSlots(id, ...)
         if h.refs[key] then h.refs[key].attrs.unit = slots[i] end
     end
 end
-for id = 1, 8 do
-    local h = header(id)
-    assert(h.template == "SecureRaidGroupHeaderTemplate" and h.shown and h.alpha == 0)
-    assert(h.attrs.groupFilter == tostring(id) and h.attrs.sortMethod == "INDEX" and h.attrs.showRaid)
-    assert(h.attrs.template == "SecureFrameTemplate" and h.attrs.templateType == "Frame")
-    mockSlots(id)
-end
-assert(not inputFrame.refs["raid-self"], "probe started outside raid")
-mockSlots(1, "raid1", "raid4", "raid6", "raid8", "raid10")
-mockSlots(2, "raid2", "raid3", "raid5", "raid7", "raid9")
 local function lastRow() return assert(PadreProofTrace[#PadreProofTrace]) end
 local function probePress(expected, face, prefix)
     face = face or "PAD1"
@@ -463,6 +454,15 @@ probePress("result=not-in-raid")
 assert(events.events.GROUP_ROSTER_UPDATE)
 group, roster[3] = "raid", nil
 events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
+for id = 1, 8 do
+    local h = header(id)
+    assert(h.template == "SecureRaidGroupHeaderTemplate" and h.shown and h.alpha == 0)
+    assert(h.attrs.groupFilter == tostring(id) and h.attrs.sortMethod == "INDEX" and h.attrs.showRaid)
+    assert(h.attrs.template == "SecureFrameTemplate" and h.attrs.templateType == "Frame")
+    mockSlots(id)
+end
+mockSlots(1, "raid1", "raid4", "raid6", "raid8", "raid10")
+mockSlots(2, "raid2", "raid3", "raid5", "raid7", "raid9")
 edge("PADRSTICK", true)
 edge("PADLSTICK", false)
 probePress("result=own-subgroup-unavailable self-header=- self-header-status=no-header-ref")

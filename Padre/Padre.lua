@@ -355,9 +355,9 @@ local function RaidSelfName()
     return name
 end
 
-local function PrepareRaidHeaders(forProbe)
+local function PrepareRaidHeaders()
     if InCombatLockdown() then return end
-    if not subgroupHeadersReady and not forProbe and not IsInRaid() then return end
+    if not subgroupHeadersReady and not IsInRaid() then return end
     if not subgroupHeadersReady then
         for group = 1, 8 do
             SecureHandlerSetFrameRef(input, "group" .. group, CreateRaidHeader("groupFilter", tostring(group)))
@@ -583,7 +583,7 @@ StartProbe = function()
         self:CallMethod("RecordProbe", detail, snapshot)
     ]=])
 
-    PrepareRaidHeaders(true)
+    PrepareRaidHeaders()
     input:SetAttribute("face-target", probe:GetName())
     PadreProofTrace, tracing = {}, true
     print("Padre: no-cast raid header probe active. /reload saves the trace and restores normal mode.")
