@@ -1,6 +1,5 @@
 local _, ns = ...
 local auras = ns.auras
-local unit = "party1"
 
 local function makeBar(parent, top, height, r, g, b)
     local bar = CreateFrame("StatusBar", nil, parent)
@@ -15,11 +14,12 @@ local function makeBar(parent, top, height, r, g, b)
     return bar
 end
 
-local function makeCard(events)
-    local card = CreateFrame("Button", "PadreUnitFramesParty1", UIParent, "SecureUnitButtonTemplate")
+local function makeCard(unit, x, y)
+    local card = CreateFrame("Button", "PadreUnitFrames" .. unit:gsub("^%l", string.upper), UIParent,
+        "SecureUnitButtonTemplate")
     card:Hide()
     card:SetSize(196, 60)
-    card:SetPoint("TOP", UIParent, "TOP", 0, -135)
+    card:SetPoint("TOP", UIParent, "TOP", x, y)
     card:SetAttribute("unit", unit)
     card:SetAttribute("*type1", "target")
     card:SetAttribute("*type2", "togglemenu")
@@ -48,7 +48,7 @@ local function makeCard(events)
     local mana = makeBar(card, -37, 6, 0.25, 0.50, 0.95)
     local manaType = Enum.PowerType.Mana
 
-    auras.attach(card, unit)
+    local debuffs = auras.attach(card, unit)
 
     local function hideTooltip()
         if GameTooltip:IsOwned(card) then GameTooltip:Hide() end
@@ -84,17 +84,19 @@ local function makeCard(events)
         local isTarget = false
         if UnitExists("target") then isTarget = UnitIsUnit(unit, "target") end
         target:SetAlphaFromBoolean(isTarget, 1, 0)
-        local inRange, checked = UnitInRange(unit)
+        local inRange, checked = true, false
+        if unit ~= "player" then inRange, checked = UnitInRange(unit) end
         range:SetAlphaFromBoolean(checked, 1, 0)
         rangeText:SetAlphaFromBoolean(inRange, 0, 1)
     end
     card:SetScript("OnShow", updateCard)
+    local events = CreateFrame("Frame")
     events:SetScript("OnEvent", function(_, event)
         if event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ENTERING_WORLD" then
-            auras.refresh()
+            debuffs:UpdateAllAuras()
             if GameTooltip:IsOwned(card) then updateTooltip() end
         elseif event == "SPELLS_CHANGED" then
-            auras.refresh()
+            debuffs:UpdateAllAuras()
             return
         end
         updateCard()
@@ -106,16 +108,25 @@ local function makeCard(events)
         "UNIT_MAXPOWER", "UNIT_DISPLAYPOWER", "UNIT_CONNECTION", "UNIT_FLAGS", "UNIT_IN_RANGE_UPDATE" }) do
         events:RegisterUnitEvent(event, unit)
     end
-    RegisterStateDriver(card, "visibility", "[group:raid] hide; [@party1,exists] show; hide")
+    RegisterStateDriver(card, "visibility", "[group:raid] hide; [@" .. unit .. ",exists] show; hide")
 end
 
-local events = CreateFrame("Frame")
+local function makeCross()
+    -- Vertical gaps leave room for the native debuff row beneath each card.
+    makeCard("player", 0, -135)
+    makeCard("party1", 0, -39)
+    makeCard("party2", 208, -135)
+    makeCard("party3", 0, -231)
+    makeCard("party4", -208, -135)
+end
+
 if InCombatLockdown() then
+    local events = CreateFrame("Frame")
     events:RegisterEvent("PLAYER_REGEN_ENABLED")
     events:SetScript("OnEvent", function(self)
         self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-        makeCard(self)
+        makeCross()
     end)
 else
-    makeCard(events)
+    makeCross()
 end

@@ -3,7 +3,7 @@ local auras = {}
 ns.auras = auras
 
 local filters = { all = "HARMFUL|DISPELLABLE", mine = "HARMFUL|RAID" }
-local mode, container = "all", nil
+local mode, containers = "all", {}
 PadreUnitFramesAuras = auras
 
 local function makeDebuffButton(button)
@@ -25,9 +25,10 @@ function auras.setMode(value)
     if type(PadreUnitFramesSettings) ~= "table" then PadreUnitFramesSettings = {} end
     PadreUnitFramesSettings.debuffMode = mode
     if auras.onModeChanged then auras.onModeChanged() end
-    if not container then return end
-    if filters[mode] then container:SetAuraGroupFilterString("debuffs", filters[mode]) end
-    container:SetEnabled(mode ~= "off")
+    for _, container in ipairs(containers) do
+        if filters[mode] then container:SetAuraGroupFilterString("debuffs", filters[mode]) end
+        container:SetEnabled(mode ~= "off")
+    end
 end
 
 local loader = CreateFrame("Frame")
@@ -40,17 +41,15 @@ loader:SetScript("OnEvent", function(self, _, addon)
 end)
 
 function auras.attach(card, unit)
-    container = CreateFrame("AuraContainer", nil, card, "CustomAuraContainerTemplate")
+    local container = CreateFrame("AuraContainer", nil, card, "CustomAuraContainerTemplate")
     container:SetPoint("TOPLEFT", card, "BOTTOMLEFT", 0, -3)
     container:SetUnit(unit)
     container:SetEditModePreviewEnabled(false)
-    -- shortcut: one row of seven debuffs for the proof, revisit overflow with the full layout.
+    -- shortcut: cap the proof at one row so debuffs fit between cards; revisit if more icons are needed.
     container:AddAuraGroup("debuffs", filters[mode] or filters.all, {
         maxFrameCount = 7, initializeFrame = makeDebuffButton, layout = { elementSpacing = 3 },
     })
     container:SetEnabled(mode ~= "off")
-end
-
-function auras.refresh()
-    container:UpdateAllAuras()
+    containers[#containers + 1] = container
+    return container
 end

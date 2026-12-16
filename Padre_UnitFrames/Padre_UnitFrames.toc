@@ -1,6 +1,6 @@
 ## Interface: 16001, 16002, 16003, 16100, 16101, 16200
 ## Title: Padre Unit Frames (Proof)
-## Notes: Optional party1 card for WoW: Forever. /padreuf all|mine|off
+## Notes: Optional solo and party cross preview for WoW: Forever. /padreuf all|mine|off|seats
 ## Dependencies: Padre, Blizzard_AuraContainer
 ## SavedVariables: PadreUnitFramesSettings
 
