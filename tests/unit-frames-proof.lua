@@ -89,7 +89,8 @@ local viewportWidth, viewportHeight, hudVisible = 2400, 768, true
 UIParent = { GetCenter = function() return viewportWidth / 2, viewportHeight / 2 end, IsVisible = function() return hudVisible end,
     GetTop = function() return viewportHeight end, GetSize = function() return viewportWidth, viewportHeight end }
 Enum = { PowerType = { Mana = 0 }, CustomAuraButtonDispelTypeTextureStyle = { BorderWithIcon = 1 } }
-AnchorUtil = { FlowDirection = { Right = 1, Left = -1, Down = -1, Up = 1 }, FlowLayoutAxis = { Horizontal = 1 } }
+AnchorUtil = { FlowDirection = { Right = "right", Left = "left", Down = "down", Up = "up" },
+    FlowLayoutAxis = { Horizontal = 1 } }
 AuraContainerSortMethod = { Default = 0 }
 SlashCmdList = {}
 function InCombatLockdown() return combat end
@@ -127,31 +128,31 @@ function CreateFrame(kind, name, parent, template)
         frame.SetFlowLayoutAxis = function(self, axis) self.flowAxis = axis end
         frame.SetFlowLayoutMaximumLineSize = function(self, size) self.flowLimit = size end
         frame.UpdateAllAuras = function(self) self.refreshes = self.refreshes + 1 end
-        local function display(filter, options)
-            local button = widget()
-            button.auraButton = true
-            button.SetIcon = function(self, icon) self.icon = icon end
-            button.AddDispelTypeTexture = function(self, border, style)
-                assert(border ~= self.icon and style.style == Enum.CustomAuraButtonDispelTypeTextureStyle.BorderWithIcon)
-                self.dispel = border
+        local function display(filter, options, count)
+            local icons = {}
+            for i = 1, count do
+                local button = widget()
+                button.auraButton = true
+                button.SetIcon = function(self, icon) self.icon = icon end
+                button.AddDispelTypeTexture = function(self, border, style)
+                    assert(border ~= self.icon and style.style == Enum.CustomAuraButtonDispelTypeTextureStyle.BorderWithIcon)
+                    self.dispel = border
+                end
+                button.SetDurationCooldown = function(self, cooldown) self.cooldown = cooldown end
+                options.initializeFrame(button)
+                assert(button.icon and button.mouse == false, "native icons must not intercept card clicks")
+                icons[i] = button
             end
-            button.SetDurationCooldown = function(self, cooldown) self.cooldown = cooldown end
-            options.initializeFrame(button)
-            assert(button.icon and button.mouse == false, "native icons must not intercept card clicks")
-            return { filter = filter, options = options, button = button, enabled = true }
+            return { filter = filter, options = options, icons = icons, button = icons[1], enabled = true }
         end
         frame.AddAuraGroup = function(self, key, filter, options)
             assert(not self.groups[key])
-            local group = display(filter, options)
-            local width, height = group.button:GetSize()
-            group.width = options.maxFrameCount * width + (options.maxFrameCount - 1) * options.layout.elementSpacing
-            group.height = height
-            self.groups[key] = group
+            self.groups[key] = display(filter, options, options.maxFrameCount)
             table.insert(self.groupOrder, key)
         end
         frame.AddAuraSlot = function(self, key, filter, options)
             assert(not self.slots[key])
-            self.slots[key] = display(filter, options)
+            self.slots[key] = display(filter, options, 1)
             return self.slots[key].button
         end
     elseif kind == "Cooldown" then
@@ -371,7 +372,8 @@ local function checkAuraLayout(card, size)
         assert(container.flowDirections[1] == (i == 1 and directions.Left or directions.Right))
         local iconWidth, iconHeight = row.button:GetSize()
         local gap = row.options.layout.elementSpacing
-        local columns = math.floor((container.flowLimit + gap) / (iconWidth + gap))
+        local columns = math.floor((container.flowLimit + gap) / (row.options.layout.elementWidth + gap))
+        assert(row.options.layout.elementWidth == iconWidth and row.options.layout.elementHeight == iconHeight)
         assert(iconWidth == 12 and iconHeight == 12 and columns == 2 and row.options.maxFrameCount == 4)
         assert(gap == 1 and row.options.layout.lineSpacing == 0)
         assert(2 * (math.abs(x) + container.flowLimit) < size, "full debuff corners must not overlap")
@@ -385,36 +387,51 @@ local function checkAuraLayout(card, size)
     assert(priority.size[1] == 17 and priority.size[2] == 17)
     assert(priorityY - priority.size[2] / 2 >= nameTop + 1 and priorityY + priority.size[2] / 2 < size)
 
-    local rightPoint, leftPoint = buffRight.point, buffLeft.point
-    assert(rightPoint[1] == "TOPRIGHT" and rightPoint[2] == card and rightPoint[3] == "TOPRIGHT")
-    assert(leftPoint[1] == "TOPLEFT" and leftPoint[2] == card and leftPoint[3] == "TOPLEFT")
-    assert(rightPoint[4] == -2 and leftPoint[4] == 2 and rightPoint[5] == -2 and leftPoint[5] == -2)
-    assert(buffRight.flowAnchor == "TOPRIGHT" and buffRight.flowDirections[1] == directions.Left
-        and buffRight.flowDirections[2] == directions.Down)
-    local tracked, normal, other = buffRight.groups.tracked, buffRight.groups.buffs, buffLeft.groups.buffs
+    local tracked, normal = buffRight.groups.tracked, buffRight.groups.buffs
     assert(buffRight.groupOrder[1] == "tracked" and buffRight.groupOrder[2] == "buffs")
-    for _, row in ipairs({ tracked, normal, other }) do
-        local w, h = row.button:GetSize()
-        assert(w == 12 and h == 12 and row.options.maxFrameCount == 2)
-        assert(row.options.layout.elementSpacing == 1 and not row.options.layout.forceNewLine)
+    assert(#tracked.icons == 2 and #normal.icons == 2 and #buffLeft.groupOrder == 1)
+    for i, container in ipairs({ buffRight, buffLeft }) do
+        local corner, x = i == 1 and "TOPRIGHT" or "TOPLEFT", i == 1 and -2 or 2
+        local point = container.point
+        assert(point[1] == corner and point[2] == card and point[3] == corner and point[4] == x and point[5] == -2)
+        assert(container.flowAnchor == corner and container.flowAxis == AnchorUtil.FlowLayoutAxis.Horizontal)
+        assert(container.flowDirections[1] == (i == 1 and directions.Left or directions.Right)
+            and container.flowDirections[2] == directions.Down)
+        local count = 0
+        for _, key in ipairs(container.groupOrder) do
+            local row = container.groups[key]
+            local layout = row.options.layout
+            assert(layout.elementWidth == 12 and layout.elementHeight == 12)
+            assert(layout.elementSpacing == 1 and layout.lineSpacing == 1 and not layout.forceNewLine)
+            assert(container.flowLimit == 2 * layout.elementWidth + layout.elementSpacing)
+            for _, button in ipairs(row.icons) do
+                local w, h = button:GetSize()
+                assert(w == layout.elementWidth and h == layout.elementHeight)
+                count = count + 1
+            end
+        end
+        assert(count == 4, "each buff corner must initialize all four icons")
+        assert(size + point[5] - (2 * 12 + 1) > nameTop, "both buff rows must clear the name")
+        assert(math.abs(x) + container.flowLimit < size / 2 - priorityX, "buff grids must clear the priority icon")
+        assert(math.min(math.abs(x), -point[5]) >= targetEdge.point[5])
     end
-    assert(buffRight.flowLimit == tracked.width and buffRight.flowLimit == normal.width and normal.options.layout.lineSpacing == 1)
-    assert(buffRight.flowAxis == AnchorUtil.FlowLayoutAxis.Horizontal and buffLeft.flowAxis == buffRight.flowAxis)
     local mixedWidth = tracked.button:GetSize() + normal.button:GetSize()
         + tracked.options.layout.elementSpacing + (normal.options.layout.groupSpacing or 0)
     assert(mixedWidth <= buffRight.flowLimit, "one tracked and one ordinary buff must fit on the same line")
-    assert(tracked.options.layout.elementWidth == 12 and normal.options.layout.elementWidth == 12)
-    assert(-rightPoint[4] + buffRight.flowLimit < size / 2 - priorityX)
-    assert(leftPoint[4] + other.width < size / 2 - priorityX, "both buff corners must clear the priority icon")
-    assert(math.min(-leftPoint[5], -rightPoint[5], leftPoint[4], -rightPoint[4]) >= targetEdge.point[5])
-    local range, state = health.range.labels[1], health.labels[2]
-    for _, cue in ipairs({ range, state }) do
-        local lp, rp = cue.points.LEFT, cue.points.RIGHT
-        assert(lp[3] == "LEFT" and rp[3] == "CENTER" and lp[4] == 1 and rp[4] == -10)
-        local cueY = size / 2 + lp[5]
-        assert(cue.maxLines == 1 and rp[5] == lp[5] and rp[4] < -priorityX)
-        assert(size + leftPoint[5] - other.height > cueY + cue.fontSize / 2)
-        assert(cueY - cue.fontSize / 2 > nameTop, "side cue must not obscure the name")
+
+    local range = health.range
+    assert(range.bounds == health and range.labels[1].text == "Far" and range.labels[1].textColor)
+    for i, cue in ipairs({ health.labels[2], range.labels[1] }) do
+        local point = cue.point
+        assert(point[1] == "CENTER" and point[2] == (i == 1 and health or range) and point[3] == "BOTTOM")
+        assert(point[4] == 0 and point[5] == health.labels[2].point[5])
+        assert(cue.width == 16 and cue.fontSize == 9 and cue.maxLines == 1 and not cue.wrap and cue.justify == "CENTER")
+        local cueY = health.points.BOTTOMRIGHT[5] + point[5]
+        assert(cueY - cue.fontSize / 2 > manaTop and cueY + cue.fontSize / 2 < nameBottom)
+        for _, container in ipairs({ debuffRight, debuffLeft }) do
+            local innerEdge = math.abs(container.point[4]) + container.flowLimit
+            assert(cue.width / 2 < size / 2 - innerEdge, "cue must fit between both full debuff corners")
+        end
     end
 end
 local function checkLayout(size, gap)
@@ -483,11 +500,13 @@ local function checkMode(enabled, filter)
             assert(row.enabled == enabled and not row.options.candidateFilters, "ordinary rows must use native category filters")
         end
         for _, row in ipairs({ rightRow, leftRow, priority, right.groups.tracked, right.groups.buffs, left.groups.buffs }) do
-            local cooldown = row.button.cooldown
-            assert(cooldown.bounds == row.button and cooldown.swipe and cooldown.reverse and cooldown.hideNumbers
-                and cooldown.edge and cooldown.bling == false and cooldown.mouse == false)
-            local r, g, b, alpha = unpack(cooldown.swipeColor)
-            assert(r == g and g == b and alpha > 0 and alpha < 1)
+            for _, button in ipairs(row.icons) do
+                local cooldown = button.cooldown
+                assert(cooldown.bounds == button and cooldown.swipe and cooldown.reverse and cooldown.hideNumbers
+                    and cooldown.edge and cooldown.bling == false and cooldown.mouse == false)
+                local r, g, b, alpha = unpack(cooldown.swipeColor)
+                assert(r == g and g == b and alpha > 0 and alpha < 1)
+            end
         end
         assert(priority.filter == "HARMFUL|RAID" and priority.options.candidateFilters.isPriorityAura == true)
         assert(not priority.options.candidateFilters.includeSpellIDs and not next(debuffLeft.slots))
@@ -765,7 +784,7 @@ end
 local health1, health2 = cards.party1.bars[1], cards.party2.bars[1]
 data.party1.dead, data.party2.dead, data.party2.powerType = true, true, 1
 fire("UNIT_HEALTH", "party2")
-assert(health1.labels[2].text == "" and health2.labels[2].text == "Dead" and not health2.bars[1].shown)
+assert(health1.labels[2].text == "" and health2.labels[2].text == "KO" and not health2.bars[1].shown)
 assert(health2.range.alphaInput[1] == false, "status takes precedence in the shared cue lane")
 data.party2.connected = false
 fire("UNIT_CONNECTION", "party2")

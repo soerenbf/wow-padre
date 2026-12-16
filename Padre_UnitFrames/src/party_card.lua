@@ -167,18 +167,20 @@ local function makeCard(parent, unit)
     name:SetWordWrap(false)
     name:SetMaxLines(1)
     local target = makeTargetCue(health, card)
-    -- Share the upper-left cue lane so the top-right buffs can wrap around the priority icon.
+    -- Three short cues share the 18-unit channel between full debuff corners at minimum size.
     local state = makeLabel(health, "GameFontHighlightSmall", 9)
-    state:SetPoint("LEFT", health, "LEFT", 1, 17)
-    state:SetPoint("RIGHT", health, "CENTER", -10, 17)
+    state:SetPoint("CENTER", health, "BOTTOM", 0, 19)
+    state:SetWidth(16)
+    state:SetJustifyH("CENTER")
     state:SetWordWrap(false)
     state:SetMaxLines(1)
 
     local range = CreateFrame("Frame", nil, health)
-    range:SetAllPoints()
+    range:SetAllPoints(health)
     local rangeText = makeLabel(range, "GameFontHighlightSmall", 9)
-    rangeText:SetPoint("LEFT", range, "LEFT", 1, 17)
-    rangeText:SetPoint("RIGHT", range, "CENTER", -10, 17)
+    rangeText:SetPoint("CENTER", range, "BOTTOM", 0, 19)
+    rangeText:SetWidth(16)
+    rangeText:SetJustifyH("CENTER")
     rangeText:SetWordWrap(false)
     rangeText:SetMaxLines(1)
     rangeText:SetTextColor(0.69, 0.80, 0.94)
@@ -221,7 +223,7 @@ local function makeCard(parent, unit)
             mana:SetMinMaxValues(0, UnitPowerMax(unit, manaType))
             mana:SetValue(UnitPower(unit, manaType))
         end
-        local status = not UnitIsConnected(unit) and "Off" or UnitIsDeadOrGhost(unit) and "Dead" or ""
+        local status = not UnitIsConnected(unit) and "Off" or UnitIsDeadOrGhost(unit) and "KO" or ""
         state:SetText(status)
         local isTarget = false
         if UnitExists("target") then isTarget = UnitIsUnit(unit, "target") end

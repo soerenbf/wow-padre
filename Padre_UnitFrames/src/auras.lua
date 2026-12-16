@@ -65,52 +65,45 @@ function auras.setMode(value)
     return value
 end
 
-local function makeContainer(card, unit, corner, x, y)
+local function makeCorner(card, unit, right, bottom)
+    local corner = (bottom and "BOTTOM" or "TOP") .. (right and "RIGHT" or "LEFT")
+    local y = bottom and 6 + edgeInset or -edgeInset -- Bottom grids sit above the border and mana strip.
     local container = CreateFrame("AuraContainer", nil, card, "CustomAuraContainerTemplate")
     container:EnableMouse(false)
-    container:SetPoint(corner, card, corner, x, y)
+    container:SetPoint(corner, card, corner, right and -edgeInset or edgeInset, y)
     container:SetUnit(unit)
     container:SetEditModePreviewEnabled(false)
     container:SetFlowLayoutAxis(AnchorUtil.FlowLayoutAxis.Horizontal)
-    return container
+    local directions = AnchorUtil.FlowDirection
+    container:SetFlowLayoutAnchorPoint(corner)
+    container:SetFlowLayoutGrowthDirection(right and directions.Left or directions.Right, bottom and directions.Up or directions.Down)
+    -- Wrap using the intended icon size, not the native button's measured size.
+    local layout = { elementWidth = iconSize, elementHeight = iconSize, elementSpacing = 1, lineSpacing = bottom and 0 or 1 }
+    container:SetFlowLayoutMaximumLineSize(2 * iconSize + layout.elementSpacing)
+    return container, layout
 end
 
-local function makeBuffRow(card, unit, filter, right)
-    local corner = right and "TOPRIGHT" or "TOPLEFT"
-    local row = makeContainer(card, unit, corner, right and -edgeInset or edgeInset, -edgeInset)
+local function makeBuffCorner(card, unit, filter, right)
+    local container, layout = makeCorner(card, unit, right, false)
     local function initializeBuff(button) initializeIcon(button, iconSize) end
-    -- Wrap using the intended icon size, not the native button's measured size.
-    local layout = { elementWidth = iconSize, elementHeight = iconSize, elementSpacing = 1, lineSpacing = 1 }
     -- PLAYER alone can admit ambient buffs on Forever.
     if right then
-        row:SetFlowLayoutAnchorPoint(corner)
-        row:SetFlowLayoutGrowthDirection(AnchorUtil.FlowDirection.Left, AnchorUtil.FlowDirection.Down)
-        -- Wrap a full corner to leave the center clear for the priority icon.
-        row:SetFlowLayoutMaximumLineSize(2 * iconSize + 1)
-        row:AddAuraGroup("tracked", playerBuffs, {
+        container:AddAuraGroup("tracked", playerBuffs, {
             candidateFilters = { isFromPlayerOrPlayerPet = true, includeSpellIDs = trackedBuffs },
             maxFrameCount = 2, layout = layout, initializeFrame = initializeBuff,
         })
     end
-    row:AddAuraGroup("buffs", filter, {
+    container:AddAuraGroup("buffs", filter, {
         candidateFilters = { isFromPlayerOrPlayerPet = true, excludeSpellIDs = trackedBuffs },
-        -- The previous group already leaves its element spacing before this one.
-        maxFrameCount = 2, layout = layout,
-        initializeFrame = initializeBuff,
+        maxFrameCount = right and 2 or 4, layout = layout, initializeFrame = initializeBuff,
     })
-    return row
+    return container
 end
 
 local function makeDebuffCorner(card, unit, filter, right)
-    local corner = right and "BOTTOMRIGHT" or "BOTTOMLEFT"
-    local bottomInset = 6 + edgeInset -- Leave 2 above the 1-unit border and 5-unit mana strip.
-    local container = makeContainer(card, unit, corner, right and -edgeInset or edgeInset, bottomInset)
-    local directions = AnchorUtil.FlowDirection
-    container:SetFlowLayoutAnchorPoint(corner)
-    container:SetFlowLayoutGrowthDirection(right and directions.Left or directions.Right, directions.Up)
-    container:SetFlowLayoutMaximumLineSize(2 * iconSize + 1)
+    local container, layout = makeCorner(card, unit, right, true)
     container:AddAuraGroup("debuffs", filter, {
-        maxFrameCount = 4, layout = { elementSpacing = 1, lineSpacing = 0 },
+        maxFrameCount = 4, layout = layout,
         initializeFrame = function(button) initializeIcon(button, iconSize, right) end,
     })
     return container
@@ -132,8 +125,8 @@ function auras.attach(card, unit)
     applyMode(corners, mode)
     debuffs[#debuffs + 1] = corners
 
-    local combat = makeBuffRow(card, unit, combatBuffs, true)
-    local other = makeBuffRow(card, unit, otherBuffs, false)
+    local combat = makeBuffCorner(card, unit, combatBuffs, true)
+    local other = makeBuffCorner(card, unit, otherBuffs, false)
     other:SetEnabled(not InCombatLockdown())
     return function(event)
         other:SetEnabled(not InCombatLockdown())
