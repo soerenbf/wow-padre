@@ -91,12 +91,13 @@ input:SetAttribute("_onclick", [=[
 
 -- Physical state, not the direction binding's edges, covers D-pad-first chords.
 local keyDown = "if not down then return false end\n"
-local readChord = [=[
+local requirePad = [=[
     if not pad then
         if self.CallMethod then self:CallMethod("record", event, button .. " result=pad-state-unavailable") end
         return false
     end
-
+]=]
+local readChord = [=[
     local l3 = pad[self:GetAttribute("index-PADLSTICK")]
     local r3 = pad[self:GetAttribute("index-PADRSTICK")]
     local l2 = pad[self:GetAttribute("index-PADLTRIGGER")]
@@ -138,12 +139,26 @@ local readChord = [=[
     end
 ]=]
 
+local readPartySeat = [=[
+    if l3 and not directionIndex then
+        unit = "player"
+    elseif l3 and groupMode == "party" then
+        unit = "party" .. directionIndex
+    end
+]=]
+local checkRecipient = [=[
+    if not result then
+        if not unit then result = "no-recipient"
+        elseif not UnitExists(unit) then result = "unit-missing" end
+    end
+]=]
+
 SecureHandlerWrapScript(cast, "OnClick", input, [=[
     self:SetAttribute("type", nil)
     self:SetAttribute("macrotext", nil)
     local inputOwner, event = control, "face"
     if inputOwner:GetAttribute("face-target") ~= self:GetName() then return false end
-]=] .. readPad .. recoverOverrides .. keyDown .. readChord .. [=[
+]=] .. readPad .. recoverOverrides .. keyDown .. requirePad .. readChord .. [=[
     local unit, spell, clause
     if not result then
         local binding = button .. "-" .. layer
@@ -165,20 +180,12 @@ SecureHandlerWrapScript(cast, "OnClick", input, [=[
                 ]=] .. raid.readRaid .. [=[
                 end
             elseif groupMode == "solo" or groupMode == "party" then
-                if l3 and not directionIndex then
-                    unit = "player"
-                elseif l3 and groupMode == "party" then
-                    unit = "party" .. directionIndex
-                end
+            ]=] .. readPartySeat .. [=[
             else
                 result = "group-state-unavailable"
             end
-            if not result then
-                if not unit then result = "no-recipient"
-                elseif not UnitExists(unit) then result = "unit-missing"
-                else clause, result = "[@" .. unit .. "] " .. spell, "route"
-                end
-            end
+        ]=] .. checkRecipient .. [=[
+            if not result then clause, result = "[@" .. unit .. "] " .. spell, "route" end
         end
     end
     if self.CallMethod then
@@ -192,6 +199,15 @@ SecureHandlerWrapScript(cast, "OnClick", input, [=[
 ]=], [=[
     self:SetAttribute("type", nil)
     self:SetAttribute("macrotext", nil)
+]=])
+
+ns.attachRecipientPreview(input, [=[
+    local inputOwner, event = self, "preview"
+]=] .. readChord .. [=[
+    if result then return end
+    local unit
+]=] .. readPartySeat .. checkRecipient .. [=[
+    if not result then return unit end
 ]=])
 
 function routing.enableNoCastProbe(recordProbe)
@@ -215,7 +231,7 @@ function routing.enableNoCastProbe(recordProbe)
     ]=] .. readPad .. recoverOverrides .. keyDown .. [=[
         if not self.CallMethod then return end
         self:CallMethod("record", "probe-start", button)
-    ]=] .. readChord .. [=[
+    ]=] .. requirePad .. readChord .. [=[
         local seat = (directionIndex or 0) + 1
         local detail = format("%s stick=%s direction=%s layer=%s seat=%s", button, stick,
             direction or "none", layer, result and "-" or seat)

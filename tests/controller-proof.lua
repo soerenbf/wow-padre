@@ -1,6 +1,7 @@
 -- Run from the repo root: lua tests/controller-proof.lua
 -- Execute the actual snippets with mocked secure frames; no client or taint simulation.
 local compile = loadstring or load
+loadstring = compile
 local function snippet(args, body)
     assert(not body:match("function") and not body:match("[{}]") and not body:match("UnitIsUnit"))
     return assert(compile("return function(" .. args .. ")\n" .. body .. "\nend"))()
@@ -12,6 +13,18 @@ C_GamePad = { ButtonBindingToIndex = function(key)
     buttons[indexes[key]] = false
     return indexes[key] - 1
 end }
+local mappedReads, previewReads, previewState = 0, 0, nil
+function C_GamePad.GetCombinedDeviceID() return 7 end
+function C_GamePad.GetDeviceMappedState(id)
+    if id == nil then
+        previewReads = previewReads + 1
+        if previewState then return previewState() end
+        return { buttons = buttons }
+    end
+    assert(id == 7)
+    mappedReads = mappedReads + 1
+    return { buttons = buttons }
+end
 function GetGamePadState() return { buttons = buttons } end
 local group, missing, combat = "party", nil, false
 local selfUnit = "raid3"
@@ -20,7 +33,8 @@ function UnitExists(unit) return unit ~= missing end
 local secondSelf, roster = nil, { "Other One", "Other Two", "Decayed Cain" }
 function UnitIsUnit(unit, other) return (unit == selfUnit or unit == secondSelf) and other == "player" end
 function UnitName(unit) return unit == "player" and "Decayed" or "Name" .. unit end
-function IsInRaid() assert(not combat); return group == "raid" end
+function IsInRaid() return group == "raid" end
+function IsInGroup() return group == "party" or group == "raid" end
 function GetNumGroupMembers() assert(not combat); return 10 end
 function GetRaidRosterInfo(i) assert(not combat); return roster[i], 0 end
 UNKNOWNOBJECT = "Unknown"
@@ -31,6 +45,7 @@ SlashCmdList = {}
 PartyFrame = setmetatable({}, { __index = function() error("Padre without companion accessed stock party frames") end })
 
 local permanent, temporary, frames, allFrames
+local updating
 local function notifyVisibility(frame, visible)
     local handler = frame.scripts[visible and "OnShow" or "OnHide"]
     if handler then handler(frame) end
@@ -44,6 +59,7 @@ function CreateFrame(_, name, parent, template)
     allFrames[#allFrames + 1] = frame
     if parent then parent.children[#parent.children + 1] = frame end
     function frame:SetAttribute(key, value)
+        assert(not combat or not updating or not template, "observer touched protected attributes in combat")
         self.attrs[key] = value
     end
     function frame:GetAttribute(key) return self.attrs[key] end
@@ -390,13 +406,6 @@ edge("PADLSTICK", false)
 assert(not next(temporary) and edge("PAD1", true) == nil)
 assert(not PadreProofTrace, "disabled trace must capture nothing")
 
-local mappedReads = 0
-function C_GamePad.GetCombinedDeviceID() return 7 end
-function C_GamePad.GetDeviceMappedState(id)
-    assert(id == 7)
-    mappedReads = mappedReads + 1
-    return { buttons = buttons }
-end
 SlashCmdList.PADRE("trace on")
 edge("PADLTRIGGER", false); edge("PADRTRIGGER", false)
 edge("PADLSTICK", true)
@@ -436,10 +445,127 @@ assert(not next(temporary) and PadreProofTrace[#PadreProofTrace] == last and map
 assert(edge("PADDUP", false) == nil and edge("PAD1", true) == nil)
 
 local function update(elapsed)
+    updating = true
     for _, frame in ipairs(allFrames) do
         if frame.scripts.OnUpdate then frame.scripts.OnUpdate(frame, elapsed) end
     end
+    updating = false
 end
+
+-- A passive preview samples settled state on a frame tick, even during lockdown.
+-- No edge delivery or pad snapshot timing at the binding click is assumed.
+combat, group = true, nil
+local publications = {}
+local function sampled(expected, count)
+    update(0.016)
+    assert(#publications == count and publications[count] == (expected or false),
+        "unexpected preview: " .. tostring(publications[count]))
+end
+local unsubscribe, current = PadreSubscribeRecipientPreview(function(unit)
+    publications[#publications + 1] = unit or false
+end)
+assert(current == nil)
+local readsBeforePreview = previewReads
+update(0.016)
+assert(previewReads == readsBeforePreview and #publications == 0)
+SlashCmdList.PADRE("trace on")
+edge("PADLSTICK", true)
+assert(#publications == 0, "preview must not depend on snapshot timing inside the secure edge")
+sampled("player", 1)
+assert(PadreProofTrace[#PadreProofTrace]:find("recipient unit=player", 1, true))
+sampled("player", 1)
+local otherCalls = 0
+local stopOther, known = PadreSubscribeRecipientPreview(function() otherCalls = otherCalls + 1 end)
+assert(known == "player")
+sampled("player", 1)
+assert(otherCalls == 0, "subscription does not replay the current value")
+stopOther()
+SlashCmdList.PADRE("trace on")
+assert(PadreProofTrace[1]:find("recipient-start unit=player", 1, true))
+cast("player", 2061)
+assert(PadreProofTrace[#PadreProofTrace]:find("unit=player spell=Flash Heal(Rank 1) result=route", 1, true))
+assert(edge("PAD2", true) == false and PadreProofTrace[#PadreProofTrace]:find("result=blank-binding", 1, true))
+sampled("player", 1)
+edge("PADDUP", true)
+sampled(nil, 2) -- Empty seat solo; never falls back to self.
+assert(PadreProofTrace[#PadreProofTrace]:find("recipient unit=-", 1, true))
+cast(false)
+edge("PADDUP", false)
+sampled("player", 3)
+edge("PADLSTICK", false)
+sampled(nil, 4)
+
+-- D-pad-first and roster changes while held; no face press needed to update.
+edge("PADDUP", true)
+edge("PADLSTICK", true)
+sampled(nil, 4)
+group = "party"
+sampled("party1", 5)
+assert(PadreProofTrace[#PadreProofTrace]:find("recipient unit=party1", 1, true))
+cast("party1", 2061)
+missing = "party1"
+sampled(nil, 6)
+cast(false)
+missing = nil
+sampled("party1", 7)
+edge("PADDRIGHT", true)
+sampled(nil, 8)
+edge("PADDUP", false)
+sampled("party2", 9)
+edge("PADRSTICK", true)
+sampled(nil, 10)
+edge("PADLSTICK", false)
+sampled(nil, 10) -- R3 only.
+edge("PADLSTICK", true)
+sampled(nil, 10) -- Both.
+edge("PADRSTICK", false)
+sampled("party2", 11)
+edge("PADDRIGHT", false)
+sampled("player", 12)
+previewState = function() return nil end
+sampled(nil, 13)
+previewState = nil
+sampled("player", 14)
+local secretButton = {}
+local oldIsSecret = issecretvalue
+issecretvalue = function(value) return value == secretButton end
+buttons[indexes.PADDLEFT] = secretButton
+sampled(nil, 15)
+buttons[indexes.PADDLEFT] = false
+issecretvalue = oldIsSecret
+sampled("player", 16)
+group = "raid"
+sampled(nil, 17) -- Even L3 center is unsupported by preview in raid.
+group = "party"
+sampled("player", 18)
+buttons[indexes.PADLSTICK] = false -- Lost secure release; observation clears without cleanup.
+sampled(nil, 19)
+assert(inputFrame.attrs.PADLSTICK and next(temporary), "preview cannot change protected input state")
+assert(edge("PADDUP", false) == false and not next(temporary), "secure recovery remains edge-driven")
+sampled(nil, 19)
+edge("PADLSTICK", true)
+sampled("player", 20)
+edge("PADLSTICK", false)
+sampled(nil, 21)
+unsubscribe()
+SlashCmdList.PADRE("trace off")
+readsBeforePreview = previewReads
+edge("PADLSTICK", true)
+update(0.016)
+assert(previewReads == readsBeforePreview and #publications == 21 and otherCalls == 0)
+local stopRestarted, initial = PadreSubscribeRecipientPreview(function(unit)
+    publications[#publications + 1] = unit or false
+end)
+assert(initial == nil, "restart must not carry a stale observation")
+edge("PADDDOWN", true)
+sampled("party3", 22)
+edge("PADDDOWN", false)
+edge("PADDLEFT", true)
+sampled("party4", 23)
+stopRestarted()
+edge("PADLSTICK", false)
+edge("PADDLEFT", false)
+combat = false
 
 local oldPrint, watchLine = print
 print = function(line) watchLine = line end

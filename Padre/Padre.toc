@@ -4,6 +4,7 @@
 ## SavedVariables: PadreProofTrace, PadreSettings
 
 src/bindings/input.lua
+src/bindings/preview.lua
 src/raid.lua
 src/diagnostics/trace.lua
 src/diagnostics/padwatch.lua
