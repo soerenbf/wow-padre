@@ -40,6 +40,7 @@ function CreateFrame(_, name, parent, template)
     function frame:GetAttribute(key) return self.attrs[key] end
     function frame:GetFrameRef(key) return self.refs[key] end
     function frame:GetName() return name end
+    function frame:GetParent() return parent end
     function frame:RegisterForClicks(...) end
     function frame:RegisterEvent(event) self.events = self.events or {}; self.events[event] = true end
     function frame:UnregisterEvent(event) self.events[event] = nil end
@@ -986,7 +987,8 @@ group = "party"
 unavailable("not-in-raid")
 
 -- Build a fresh editor with the optional companion and exercise the real dropdown callbacks.
-local companion = {}
+local beginMoveResult, moveRequests = true, 0
+local companion = { beginMove = function() moveRequests = moveRequests + 1; return beginMoveResult end }
 PadreUnitFramesSettings = nil
 assert(loadfile("Padre_UnitFrames/src/auras.lua"))("Padre_UnitFrames", companion)
 assert(loadfile("Padre_UnitFrames/src/settings.lua"))("Padre_UnitFrames", companion)
@@ -1007,7 +1009,7 @@ local applied
 uiNamespace.configUI.showSettings(function(settings) applied = settings; return true end)
 local tabWindow = frames.PadreSettingsWindow
 local dropdown = frames.PadreUnitFramesDebuffDropdown
-local tabs, tabSave, close = {}, nil, nil
+local tabs, tabSave, close, move = {}, nil, nil, nil
 local tip = {}
 GameTooltip = tip
 function tip:SetOwner(owner) self.owner = owner end
@@ -1027,10 +1029,27 @@ for _, frame in ipairs(allFrames) do
     end
     if frame.parent and frame.parent.parent == tabWindow and frame.text == "Save" then tabSave = frame end
     if frame.parent and frame.parent.parent == tabWindow and frame.text == "Close" then close = frame end
+    if frame.parent and frame.parent.parent == tabWindow and frame.text == "Move" then move = frame end
 end
-assert(tabs.Bindings and tabs["Unit Frames"] and tabSave and close)
+assert(tabs.Bindings and tabs["Unit Frames"] and tabSave and close and move)
+local helpDraft, harmDraft = tabWindow.boxes.PAD1.base, tabWindow.harmBoxes.PAD1.base
+local focus = not tabWindow.focusEnabled:GetChecked()
+helpDraft:SetText("139")
+harmDraft:SetText("2061")
+tabWindow.focusEnabled:SetChecked(focus)
 tabs["Unit Frames"].scripts.OnClick()
 assert(dropdown.parent.shown and not tabSave.parent.shown and dropdown.text == "All dispellable")
+assert(move.parent == dropdown.parent)
+move.scripts.OnClick()
+assert(moveRequests == 1 and tabWindow.shown and dropdown.parent.shown, "Move must leave settings open")
+beginMoveResult = false
+move.scripts.OnClick()
+assert(moveRequests == 2 and tabWindow.shown)
+tabs.Bindings.scripts.OnClick()
+assert(tabSave.parent.shown and helpDraft:GetText() == "139" and harmDraft:GetText() == "2061"
+    and tabWindow.focusEnabled:GetChecked() == focus, "Move must preserve unsaved binding drafts")
+assert(not applied and PadreSettings == bindingSettings, "Move must not save bindings")
+tabs["Unit Frames"].scripts.OnClick()
 dropdown.initialize()
 assert(#options == 3 and options[1].text == "All dispellable" and options[1].checked)
 assert(options[2].text == "Only what I can dispel" and options[3].text == "None")
@@ -1060,8 +1079,11 @@ box.scripts.OnEscapePressed(box)
 assert(not tabWindow.shown)
 uiNamespace.configUI.showSettings(function() error("unexpected callback") end)
 tabWindow.boxes.PAD1.base:SetText("139")
+local savedPosition = { x = 140, y = -170 }
+PadreUnitFramesSettings.position = savedPosition
 tabSave.scripts.OnClick()
 assert(applied and PadreSettings == applied and PadreSettings.PAD1.base == 139 and not tabWindow.shown)
 assert(PadreUnitFramesSettings.debuffMode == "off" and companion.auras.getMode() == "off", "binding save must not overwrite companion settings")
+assert(PadreUnitFramesSettings.position == savedPosition)
 
 print("controller-proof: passed (routing, raid, bindings and companion selector)")

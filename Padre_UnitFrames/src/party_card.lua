@@ -14,12 +14,12 @@ local function makeBar(parent, top, height, r, g, b)
     return bar
 end
 
-local function makeCard(unit, x, y)
-    local card = CreateFrame("Button", "PadreUnitFrames" .. unit:gsub("^%l", string.upper), UIParent,
+local function makeCard(parent, unit, x, y)
+    local card = CreateFrame("Button", "PadreUnitFrames" .. unit:gsub("^%l", string.upper), parent,
         "SecureUnitButtonTemplate")
     card:Hide()
     card:SetSize(196, 60)
-    card:SetPoint("TOP", UIParent, "TOP", x, y)
+    card:SetPoint("TOP", parent, "TOP", x, y)
     card:SetAttribute("unit", unit)
     card:SetAttribute("*type1", "target")
     card:SetAttribute("*type2", "togglemenu")
@@ -111,22 +111,119 @@ local function makeCard(unit, x, y)
     RegisterStateDriver(card, "visibility", "[group:raid] hide; [@" .. unit .. ",exists] show; hide")
 end
 
-local function makeCross()
-    -- Vertical gaps leave room for the native debuff row beneath each card.
-    makeCard("player", 0, -135)
-    makeCard("party1", 0, -39)
-    makeCard("party2", 208, -135)
-    makeCard("party3", 0, -231)
-    makeCard("party4", -208, -135)
+local cross, mover, dragging
+local events = CreateFrame("Frame")
+local function placeCross(x, y)
+    cross:ClearAllPoints()
+    cross:SetPoint("TOP", UIParent, "TOP", x, y)
 end
 
-if InCombatLockdown() then
-    local events = CreateFrame("Frame")
-    events:RegisterEvent("PLAYER_REGEN_ENABLED")
-    events:SetScript("OnEvent", function(self)
-        self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-        makeCross()
-    end)
-else
-    makeCross()
+local function restorePosition()
+    local position = type(PadreUnitFramesSettings) == "table" and PadreUnitFramesSettings.position
+    local x, y
+    if type(position) == "table" then x, y = position.x, position.y end
+    if type(x) ~= "number" or type(y) ~= "number" or not (math.abs(x) < math.huge and math.abs(y) < math.huge) then
+        x, y = 0, -39
+    end
+    placeCross(x, y)
 end
+
+local function screenOffsets(frame)
+    local x, y = frame:GetCenter(), frame:GetTop()
+    if x and y then return x - UIParent:GetCenter(), y - UIParent:GetTop() end
+end
+
+local function followMover()
+    if InCombatLockdown() then return end
+    local x, y = screenOffsets(mover)
+    if x then placeCross(x, y) end
+    return x, y
+end
+
+local function finishMove(save)
+    if dragging then
+        dragging = false
+        mover:StopMovingOrSizing()
+        mover:SetScript("OnUpdate", nil)
+        if InCombatLockdown() then
+            events:RegisterEvent("PLAYER_REGEN_ENABLED")
+        else
+            local x, y
+            if save and not IsInRaid() then x, y = followMover() end
+            if x then
+                if type(PadreUnitFramesSettings) ~= "table" then PadreUnitFramesSettings = {} end
+                PadreUnitFramesSettings.position = { x = x, y = y }
+            else
+                restorePosition()
+            end
+        end
+    end
+    mover:Hide()
+end
+
+function ns.beginMove()
+    if InCombatLockdown() or not cross or IsInRaid() then return false end
+    if not mover:IsShown() then
+        local x, y = screenOffsets(cross)
+        if not x then return false end
+        mover:ClearAllPoints()
+        mover:SetPoint("TOP", UIParent, "TOP", x, y)
+        mover:Show()
+    end
+    return true
+end
+
+local function makeCross()
+    cross = CreateFrame("Frame", nil, UIParent)
+    cross:SetSize(612, 279)
+    cross:SetClampedToScreen(true)
+    restorePosition()
+    -- Vertical gaps leave room for the native debuff row beneath each card.
+    makeCard(cross, "player", 0, -96)
+    makeCard(cross, "party1", 0, 0)
+    makeCard(cross, "party2", 208, -96)
+    makeCard(cross, "party3", 0, -192)
+    makeCard(cross, "party4", -208, -96)
+
+    -- Keep native dragging detached so it can stop immediately when combat locks the cross.
+    mover = CreateFrame("Frame", nil, UIParent)
+    mover:SetSize(612, 279)
+    mover:SetClampedToScreen(true)
+    mover:SetMovable(true)
+    -- Keep the drag handle above the settings window without closing the editor.
+    mover:SetFrameStrata("FULLSCREEN_DIALOG")
+    mover:Hide()
+    local handle = CreateFrame("Button", nil, mover, "UIPanelButtonTemplate")
+    handle:SetSize(112, 24)
+    handle:SetPoint("BOTTOMLEFT", mover, "TOP", 106, -92)
+    handle:SetText("Drag to move")
+    handle:RegisterForDrag("LeftButton")
+    handle:RegisterForClicks("RightButtonUp")
+    handle:SetScript("OnClick", function() finishMove(false) end)
+    handle:SetScript("OnDragStart", function()
+        if not InCombatLockdown() and not IsInRaid() and mover:IsShown() and not dragging then
+            dragging = true
+            mover:StartMoving()
+            mover:SetScript("OnUpdate", followMover)
+        end
+    end)
+    handle:SetScript("OnDragStop", function()
+        if dragging then finishMove(true) end
+    end)
+end
+
+events:RegisterEvent("ADDON_LOADED")
+events:RegisterEvent("PLAYER_REGEN_DISABLED")
+events:RegisterEvent("GROUP_ROSTER_UPDATE")
+events:SetScript("OnEvent", function(self, event, addon)
+    if event == "ADDON_LOADED" then
+        if addon ~= "Padre_UnitFrames" then return end
+        self:UnregisterEvent("ADDON_LOADED")
+        if InCombatLockdown() then self:RegisterEvent("PLAYER_REGEN_ENABLED") else makeCross() end
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+        if cross then restorePosition() else makeCross() end
+    elseif mover and mover:IsShown() and (event == "PLAYER_REGEN_DISABLED" or InCombatLockdown() or IsInRaid()) then
+        finishMove(false)
+    end
+end)

@@ -28,4 +28,17 @@ function auras.buildSettings(parent)
     end)
     auras.onModeChanged = refreshDropdown
     parent:SetScript("OnShow", refreshDropdown)
+
+    local move = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    move:SetSize(110, 24)
+    move:SetPoint("TOP", dropdown, "BOTTOM", 0, -16)
+    move:SetText("Move")
+    move:SetScript("OnClick", function()
+        if not ns.beginMove() then
+            print("Padre Unit Frames: move is available solo or in a party, outside combat.")
+        end
+    end)
+    local moveHelp = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    moveHelp:SetPoint("TOP", move, "BOTTOM", 0, -8)
+    moveHelp:SetText("Drag the handle to place the preview. Right-click it to cancel.")
 end
