@@ -86,7 +86,7 @@ local viewportWidth, viewportHeight = 2400, 768
 UIParent = { GetCenter = function() return viewportWidth / 2, viewportHeight / 2 end,
     GetTop = function() return viewportHeight end, GetSize = function() return viewportWidth, viewportHeight end }
 Enum = { PowerType = { Mana = 0 }, CustomAuraButtonDispelTypeTextureStyle = { BorderWithIcon = 1 } }
-AnchorUtil = { FlowDirection = { Right = 1, Left = -1, Down = -1, Up = 1 } }
+AnchorUtil = { FlowDirection = { Right = 1, Left = -1, Down = -1, Up = 1 }, FlowLayoutAxis = { Horizontal = 1 } }
 AuraContainerSortMethod = { Default = 0 }
 SlashCmdList = {}
 function InCombatLockdown() return combat end
@@ -111,6 +111,7 @@ function CreateFrame(kind, name, parent, template)
         frame.SetAuraSlotEnabled = function(self, key, enabled) self.slots[key].enabled = enabled end
         frame.SetFlowLayoutAnchorPoint = function(self, anchor) self.flowAnchor = anchor end
         frame.SetFlowLayoutGrowthDirection = function(self, x, y) self.flowDirections = { x, y } end
+        frame.SetFlowLayoutAxis = function(self, axis) self.flowAxis = axis end
         frame.SetFlowLayoutMaximumLineSize = function(self, size) self.flowLimit = size end
         frame.UpdateAllAuras = function(self) self.refreshes = self.refreshes + 1 end
         local function display(filter, options)
@@ -141,10 +142,13 @@ function CreateFrame(kind, name, parent, template)
             return self.slots[key].button
         end
     elseif kind == "Cooldown" then
-        assert(parent.auraButton)
+        assert(parent.auraButton and template == "CooldownFrameTemplate")
+        frame.SetDrawEdge = function(self, flag) self.edge = flag end
+        frame.SetDrawBling = function(self, flag) self.bling = flag end
         frame.SetAllPoints = function(self) self.bounds = parent end
         frame.SetDrawSwipe = function(self, flag) self.swipe = flag end
         frame.SetReverse = function(self, flag) self.reverse = flag end
+        frame.SetSwipeColor = function(self, ...) self.swipeColor = { ... } end
         frame.SetHideCountdownNumbers = function(self, flag) self.hideNumbers = flag end
     elseif kind == "StatusBar" then
         assert(parent.secure or parent.statusBar)
@@ -374,7 +378,11 @@ local function checkAuraLayout(card, size)
         assert(row.options.layout.elementSpacing == 1 and not row.options.layout.forceNewLine)
     end
     assert(buffRight.flowLimit == tracked.width and buffRight.flowLimit == normal.width and normal.options.layout.lineSpacing == 1)
-    assert(tracked.options.layout.groupSpacing == 1 and normal.options.layout.groupSpacing == 1)
+    assert(buffRight.flowAxis == AnchorUtil.FlowLayoutAxis.Horizontal and buffLeft.flowAxis == buffRight.flowAxis)
+    local mixedWidth = tracked.button:GetSize() + normal.button:GetSize()
+        + tracked.options.layout.elementSpacing + (normal.options.layout.groupSpacing or 0)
+    assert(mixedWidth <= buffRight.flowLimit, "one tracked and one ordinary buff must fit on the same line")
+    assert(tracked.options.layout.elementWidth == 12 and normal.options.layout.elementWidth == 12)
     assert(-rightPoint[4] + buffRight.flowLimit < size / 2 - priorityX)
     assert(leftPoint[4] + other.width < size / 2 - priorityX, "both buff corners must clear the priority icon")
     assert(math.min(-leftPoint[5], -rightPoint[5], leftPoint[4], -rightPoint[4]) >= targetEdge.point[5])
@@ -452,9 +460,13 @@ local function checkMode(enabled, filter)
         assert(rightRow.button.dispel and not leftRow.button.dispel)
         for _, row in ipairs({ rightRow, leftRow }) do
             assert(row.enabled == enabled and not row.options.candidateFilters, "ordinary rows must use native category filters")
+        end
+        for _, row in ipairs({ rightRow, leftRow, priority, right.groups.tracked, right.groups.buffs, left.groups.buffs }) do
             local cooldown = row.button.cooldown
             assert(cooldown.bounds == row.button and cooldown.swipe and cooldown.reverse and cooldown.hideNumbers
-                and cooldown.mouse == false)
+                and cooldown.edge and cooldown.bling == false and cooldown.mouse == false)
+            local r, g, b, alpha = unpack(cooldown.swipeColor)
+            assert(r == g and g == b and alpha > 0 and alpha < 1)
         end
         assert(priority.filter == "HARMFUL|RAID" and priority.options.candidateFilters.isPriorityAura == true)
         assert(not priority.options.candidateFilters.includeSpellIDs and not next(debuffLeft.slots))

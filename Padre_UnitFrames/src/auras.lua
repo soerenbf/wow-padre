@@ -34,6 +34,16 @@ local function initializeIcon(button, size, showDispelType)
         border:SetAllPoints()
         button:AddDispelTypeTexture(border, { style = Enum.CustomAuraButtonDispelTypeTextureStyle.BorderWithIcon })
     end
+    local cooldown = CreateFrame("Cooldown", nil, button, "CooldownFrameTemplate")
+    cooldown:SetAllPoints()
+    cooldown:EnableMouse(false)
+    cooldown:SetDrawSwipe(true)
+    cooldown:SetDrawEdge(true)
+    cooldown:SetDrawBling(false)
+    cooldown:SetReverse(true)
+    cooldown:SetSwipeColor(0.20, 0.20, 0.20, 0.55)
+    cooldown:SetHideCountdownNumbers(true)
+    button:SetDurationCooldown(cooldown)
 end
 
 local function applyMode(corners, mode)
@@ -61,6 +71,7 @@ local function makeContainer(card, unit, corner, x, y)
     container:SetPoint(corner, card, corner, x, y)
     container:SetUnit(unit)
     container:SetEditModePreviewEnabled(false)
+    container:SetFlowLayoutAxis(AnchorUtil.FlowLayoutAxis.Horizontal)
     return container
 end
 
@@ -68,6 +79,8 @@ local function makeBuffRow(card, unit, filter, right)
     local corner = right and "TOPRIGHT" or "TOPLEFT"
     local row = makeContainer(card, unit, corner, right and -edgeInset or edgeInset, -edgeInset)
     local function initializeBuff(button) initializeIcon(button, iconSize) end
+    -- Wrap using the intended icon size, not the native button's measured size.
+    local layout = { elementWidth = iconSize, elementHeight = iconSize, elementSpacing = 1, lineSpacing = 1 }
     -- PLAYER alone can admit ambient buffs on Forever.
     if right then
         row:SetFlowLayoutAnchorPoint(corner)
@@ -76,12 +89,13 @@ local function makeBuffRow(card, unit, filter, right)
         row:SetFlowLayoutMaximumLineSize(2 * iconSize + 1)
         row:AddAuraGroup("tracked", playerBuffs, {
             candidateFilters = { isFromPlayerOrPlayerPet = true, includeSpellIDs = trackedBuffs },
-            maxFrameCount = 2, layout = { elementSpacing = 1, groupSpacing = 1 }, initializeFrame = initializeBuff,
+            maxFrameCount = 2, layout = layout, initializeFrame = initializeBuff,
         })
     end
     row:AddAuraGroup("buffs", filter, {
         candidateFilters = { isFromPlayerOrPlayerPet = true, excludeSpellIDs = trackedBuffs },
-        maxFrameCount = 2, layout = { elementSpacing = 1, lineSpacing = 1, groupSpacing = 1 },
+        -- The previous group already leaves its element spacing before this one.
+        maxFrameCount = 2, layout = layout,
         initializeFrame = initializeBuff,
     })
     return row
@@ -97,16 +111,7 @@ local function makeDebuffCorner(card, unit, filter, right)
     container:SetFlowLayoutMaximumLineSize(2 * iconSize + 1)
     container:AddAuraGroup("debuffs", filter, {
         maxFrameCount = 4, layout = { elementSpacing = 1, lineSpacing = 0 },
-        initializeFrame = function(button)
-            initializeIcon(button, iconSize, right)
-            local cooldown = CreateFrame("Cooldown", nil, button)
-            cooldown:SetAllPoints()
-            cooldown:EnableMouse(false)
-            cooldown:SetDrawSwipe(true)
-            cooldown:SetReverse(true)
-            cooldown:SetHideCountdownNumbers(true)
-            button:SetDurationCooldown(cooldown)
-        end,
+        initializeFrame = function(button) initializeIcon(button, iconSize, right) end,
     })
     return container
 end
