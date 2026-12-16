@@ -2,7 +2,7 @@
 -- Check the addon/native API boundary; the mock does not implement secure actions or aura filtering.
 local function noop() end
 local combat = true
-local events, card, auras, bars, labels
+local events, loader, card, auras, bars, labels
 bars, labels = {}, {}
 local function widget()
     return {
@@ -68,8 +68,7 @@ function CreateFrame(kind, name, parent, template)
         frame.SetMinMaxValues = function(self, min, max) assert(min == 0); self.max = max end
         frame.SetValue = function(self, value) self.value = value end
     elseif kind == "Frame" and not parent then
-        assert(not events)
-        events = frame
+        if not loader then loader = frame else assert(not events); events = frame end
         local registered = {}
         frame.registered = registered
         frame.RegisterEvent = function(_, event) registered[event] = true end
@@ -113,6 +112,7 @@ GameTooltip = {
 }
 
 local namespace = {}
+PadreUnitFramesSettings = nil
 for line in io.lines("Padre_UnitFrames/Padre_UnitFrames.toc") do
     local file = line:match("^(%S+%.lua)$")
     if file then assert(loadfile("Padre_UnitFrames/" .. file))("Padre_UnitFrames", namespace) end
@@ -124,6 +124,15 @@ assert(not card and not auras, "selecting a mode must not force card creation in
 combat = false
 events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
 assert(auras.enabled and auras.filter == "HARMFUL|RAID", "apply queued aura mode when the card appears")
+-- SavedVariables arrive after all TOC scripts, with an already attached container.
+PadreUnitFramesSettings = { debuffMode = "off", preserved = true }
+loader.scripts.OnEvent(loader, "ADDON_LOADED", "Unrelated")
+assert(auras.enabled and loader.registered.ADDON_LOADED)
+loader.scripts.OnEvent(loader, "ADDON_LOADED", "Padre_UnitFrames")
+assert(not auras.enabled and namespace.auras.getMode() == "off" and PadreUnitFramesSettings.preserved)
+assert(not loader.registered.ADDON_LOADED)
+mode("mine")
+assert(auras.enabled and auras.filter == "HARMFUL|RAID")
 assert(not events.registered.PLAYER_REGEN_ENABLED and not card.shown)
 assert(card.attrs.unit == "party1" and card.attrs["*type1"] == "target" and card.attrs["*type2"] == "togglemenu")
 assert(card.clicks[1] == "LeftButtonUp" and card.clicks[2] == "RightButtonUp" and not card.scripts.OnClick)
@@ -154,7 +163,7 @@ assert(SLASH_PADREUNITFRAMES1 == "/padreuf" and auras.enabled and auras.filter =
 mode("mine")
 assert(auras.enabled and auras.filter == "HARMFUL|RAID")
 mode("off")
-assert(not auras.enabled)
+assert(not auras.enabled and PadreUnitFramesSettings.debuffMode == "off")
 mode("unknown")
 assert(not auras.enabled)
 mode("all")

@@ -1,6 +1,6 @@
 local _, ns = ...
 local auras, seats = ns.auras, ns.seats
-local modeNames = { all = "All dispellable", mine = "Only what I can dispel", off = "Off" }
+local modeNames = auras.modeNames
 
 SLASH_PADREUNITFRAMES1 = "/padreuf"
 SlashCmdList.PADREUNITFRAMES = function(message)

@@ -2,8 +2,10 @@
 ## Title: Padre Unit Frames (Proof)
 ## Notes: Optional party1 card for WoW: Forever. /padreuf all|mine|off
 ## Dependencies: Padre, Blizzard_AuraContainer
+## SavedVariables: PadreUnitFramesSettings
 
 src/auras.lua
+src/settings.lua
 src/diagnostics/seats.lua
 src/party_card.lua
 src/commands.lua

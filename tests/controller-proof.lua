@@ -42,6 +42,7 @@ function CreateFrame(_, name, parent, template)
     function frame:GetName() return name end
     function frame:RegisterForClicks(...) end
     function frame:RegisterEvent(event) self.events = self.events or {}; self.events[event] = true end
+    function frame:UnregisterEvent(event) self.events[event] = nil end
     function frame:SetScript(event, handler)
         assert(not event:match("^OnGamePad"), "must not capture input")
         if event == "OnUpdate" then assert(not template and not name, "watch must use an ordinary frame") end
@@ -62,8 +63,10 @@ function CreateFrame(_, name, parent, template)
     function frame:CreateFontString() return CreateFrame("FontString") end
     function frame:SetAlpha(alpha) self.alpha = alpha end
     function frame:SetPoint(...) end
+    function frame:SetAllPoints(...) end
     function frame:Hide() self.shown = false end
-    function frame:Show() self.shown = true end
+    function frame:Show() self.shown = true; if self.scripts.OnShow then self.scripts.OnShow(self) end end
+    function frame:SetShown(value) if value then self:Show() else self:Hide() end end
     function frame:IsVisible() return self.shown end
     function frame:SetBindingClick(_, key, target, click) temporary[key] = { target, click } end
     function frame:ClearBindings()
@@ -973,4 +976,56 @@ SecureHandlerExecute = execute
 group = "party"
 unavailable("not-in-raid")
 
-print("controller-proof: passed (mocked normal and focus routing, automatic raid setup, subgroup slots and snapshots, no-cast probe, exact raid self name and retry)")
+-- Build a fresh editor with the optional companion and exercise the real dropdown callbacks.
+local companion = {}
+PadreUnitFramesSettings = nil
+assert(loadfile("Padre_UnitFrames/src/auras.lua"))("Padre_UnitFrames", companion)
+assert(loadfile("Padre_UnitFrames/src/settings.lua"))("Padre_UnitFrames", companion)
+for _, frame in ipairs(allFrames) do
+    if frame.events and frame.events.ADDON_LOADED then frame.scripts.OnEvent(frame, "ADDON_LOADED", "Padre_UnitFrames") end
+end
+local uiNamespace = { bindings = { faces = { "PAD1", "PAD2", "PAD3", "PAD4" } } }
+assert(loadfile("Padre/src/config/settings.lua"))("Padre", uiNamespace)
+assert(loadfile("Padre/src/config/ui.lua"))("Padre", uiNamespace)
+local options = {}
+function UIDropDownMenu_SetWidth() end
+function UIDropDownMenu_SetText(dropdown, text) dropdown.text = text end
+function UIDropDownMenu_Initialize(dropdown, initialize) dropdown.initialize = initialize end
+function UIDropDownMenu_CreateInfo() return {} end
+function UIDropDownMenu_AddButton(info) options[#options + 1] = info end
+local bindingSettings = PadreSettings
+local applied
+uiNamespace.configUI.showSettings(function(settings) applied = settings; return true end)
+local tabWindow = frames.PadreSettingsWindow
+local dropdown = frames.PadreUnitFramesDebuffDropdown
+local tabs, tabSave, close = {}, nil, nil
+for _, frame in ipairs(allFrames) do
+    if frame.parent == tabWindow and (frame.text == "Bindings" or frame.text == "Unit Frames") then tabs[frame.text] = frame end
+    if frame.parent and frame.parent.parent == tabWindow and frame.text == "Save" then tabSave = frame end
+    if frame.parent and frame.parent.parent == tabWindow and frame.text == "Close" then close = frame end
+end
+assert(tabs.Bindings and tabs["Unit Frames"] and tabSave and close)
+tabs["Unit Frames"].scripts.OnClick()
+assert(dropdown.parent.shown and not tabSave.parent.shown and dropdown.text == "All dispellable")
+dropdown.initialize()
+assert(#options == 3 and options[1].text == "All dispellable" and options[1].checked)
+assert(options[2].text == "Only what I can dispel" and options[3].text == "None")
+options[2].func()
+assert(companion.auras.getMode() == "mine" and dropdown.text == options[2].text and PadreSettings == bindingSettings)
+options[3].func()
+assert(PadreUnitFramesSettings.debuffMode == "off" and dropdown.text == "None")
+companion.auras.setMode("all")
+assert(dropdown.text == "All dispellable", "shortcut changes must refresh the selector")
+options[3].func()
+close.scripts.OnClick()
+assert(not tabWindow.shown and PadreUnitFramesSettings.debuffMode == "off")
+uiNamespace.configUI.showSettings(function() error("unexpected callback") end)
+assert(tabWindow.shown and dropdown.parent.shown and not tabSave.parent.shown)
+tabs.Bindings.scripts.OnClick()
+assert(tabSave.parent.shown and not dropdown.parent.shown)
+tabWindow.boxes.PAD1.base:SetText("139")
+tabSave.scripts.OnClick()
+assert(applied and PadreSettings == applied and PadreSettings.PAD1.base == 139 and not tabWindow.shown)
+assert(PadreUnitFramesSettings.debuffMode == "off" and companion.auras.getMode() == "off", "binding save must not overwrite companion settings")
+
+print("controller-proof: passed (routing, raid, bindings and companion selector)")

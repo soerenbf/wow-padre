@@ -4,6 +4,7 @@ ns.auras = auras
 
 local filters = { all = "HARMFUL|DISPELLABLE", mine = "HARMFUL|RAID" }
 local mode, container = "all", nil
+PadreUnitFramesAuras = auras
 
 local function makeDebuffButton(button)
     button:SetSize(24, 24)
@@ -16,12 +17,27 @@ local function makeDebuffButton(button)
     button:AddDispelTypeTexture(border, { style = Enum.CustomAuraButtonDispelTypeTextureStyle.BorderWithIcon })
 end
 
+function auras.getMode() return mode end
+
 function auras.setMode(value)
+    if value ~= "all" and value ~= "mine" and value ~= "off" then return end
     mode = value
+    if type(PadreUnitFramesSettings) ~= "table" then PadreUnitFramesSettings = {} end
+    PadreUnitFramesSettings.debuffMode = mode
+    if auras.onModeChanged then auras.onModeChanged() end
     if not container then return end
     if filters[mode] then container:SetAuraGroupFilterString("debuffs", filters[mode]) end
     container:SetEnabled(mode ~= "off")
 end
+
+local loader = CreateFrame("Frame")
+loader:RegisterEvent("ADDON_LOADED")
+loader:SetScript("OnEvent", function(self, _, addon)
+    if addon ~= "Padre_UnitFrames" then return end
+    self:UnregisterEvent("ADDON_LOADED")
+    local saved = type(PadreUnitFramesSettings) == "table" and PadreUnitFramesSettings.debuffMode
+    auras.setMode(filters[saved] and saved or saved == "off" and "off" or "all")
+end)
 
 function auras.attach(card, unit)
     container = CreateFrame("AuraContainer", nil, card, "CustomAuraContainerTemplate")
