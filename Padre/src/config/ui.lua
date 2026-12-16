@@ -55,7 +55,10 @@ local function buildSpellGrid(window, parent)
                 box:SetPoint("TOPLEFT", 145 + (column - 1) * 165, -102 - (row - 1) * 70 - (kind - 1) * 30)
                 box:SetAutoFocus(false)
                 box:SetScript("OnReceiveDrag", function(self) receiveSpell(self, window.highestRank:GetChecked()) end)
-                box:SetScript("OnEscapePressed", box.ClearFocus)
+                box:SetScript("OnEscapePressed", function(self)
+                    self:ClearFocus()
+                    window:Hide()
+                end)
                 box:SetScript("OnEnterPressed", box.ClearFocus)
                 boxes[face][layer] = box
             end
@@ -103,6 +106,17 @@ local function createWindow(applySettings)
     window:RegisterForDrag("LeftButton")
     window:SetScript("OnDragStart", window.StartMoving)
     window:SetScript("OnDragStop", window.StopMovingOrSizing)
+    tinsert(UISpecialFrames, window:GetName())
+    if window.EnableGamePadButton and window.SetPropagateKeyboardInput then
+        window:SetScript("OnGamePadButtonDown", function(self, button)
+            self:SetPropagateKeyboardInput(button ~= "PAD2")
+        end)
+        window:SetScript("OnGamePadButtonUp", function(self, button)
+            self:SetPropagateKeyboardInput(button ~= "PAD2")
+            if button == "PAD2" then self:Hide() end
+        end)
+        window:EnableGamePadButton(true)
+    end
     local body = window
     if PadreUnitFramesAuras then
         body = CreateFrame("Frame", nil, window)
@@ -116,11 +130,23 @@ local function createWindow(applySettings)
         close:SetPoint("BOTTOM", 0, 24)
         close:SetText("Close")
         close:SetScript("OnClick", function() window:Hide() end)
+        local icons = { "INV_Misc_Book_09", "Spell_Holy_Heal" }
         for index, name in ipairs({ "Bindings", "Unit Frames" }) do
-            local tab = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
-            tab:SetSize(110, 24)
-            tab:SetPoint("TOPLEFT", 15 + (index - 1) * 115, -8)
-            tab:SetText(name)
+            local tab = CreateFrame("Button", nil, window)
+            tab:SetSize(36, 36)
+            tab:SetPoint("BOTTOMLEFT", window, "TOPLEFT", 15 + (index - 1) * 40, 0)
+            tab:SetNormalTexture("Interface\\Icons\\" .. icons[index])
+            tab:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+            tab:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_TOP")
+                GameTooltip:SetText(name)
+                GameTooltip:Show()
+            end)
+            local function hideTooltip(self)
+                if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+            end
+            tab:SetScript("OnLeave", hideTooltip)
+            tab:SetScript("OnHide", hideTooltip)
             tab:SetScript("OnClick", function()
                 body:SetShown(index == 1)
                 unitFrames:SetShown(index == 2)

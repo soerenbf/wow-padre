@@ -43,12 +43,18 @@ function CreateFrame(_, name, parent, template)
     function frame:RegisterForClicks(...) end
     function frame:RegisterEvent(event) self.events = self.events or {}; self.events[event] = true end
     function frame:UnregisterEvent(event) self.events[event] = nil end
+    if name == "PadreSettingsWindow" then
+        function frame:EnableGamePadButton(value) self.padEnabled = value end
+        function frame:SetPropagateKeyboardInput(value) self.propagate = value end
+    end
     function frame:SetScript(event, handler)
-        assert(not event:match("^OnGamePad"), "must not capture input")
+        assert(not event:match("^OnGamePad") or name == "PadreSettingsWindow", "only settings may capture input")
         if event == "OnUpdate" then assert(not template and not name, "watch must use an ordinary frame") end
         self.scripts[event] = handler
     end
-    function frame:SetSize(...) end
+    function frame:SetSize(...) self.size = { ... } end
+    function frame:SetNormalTexture(texture) self.icon = texture end
+    function frame:SetHighlightTexture(...) end
     function frame:SetFrameStrata(...) end
     function frame:SetBackdrop(...) end
     function frame:SetMovable(...) end
@@ -62,7 +68,7 @@ function CreateFrame(_, name, parent, template)
     function frame:GetText() return self.text or "" end
     function frame:CreateFontString() return CreateFrame("FontString") end
     function frame:SetAlpha(alpha) self.alpha = alpha end
-    function frame:SetPoint(...) end
+    function frame:SetPoint(...) self.point = { ... } end
     function frame:SetAllPoints(...) end
     function frame:Hide() self.shown = false end
     function frame:Show() self.shown = true; if self.scripts.OnShow then self.scripts.OnShow(self) end end
@@ -77,6 +83,9 @@ function CreateFrame(_, name, parent, template)
     if name then frames[name] = frame end
     return frame
 end
+UISpecialFrames = {}
+tinsert = table.insert
+
 function ClearOverrideBindings(owner)
     assert(not combat, "ordinary binding cleanup during lockdown")
     owner:ClearBindings()
@@ -999,8 +1008,23 @@ uiNamespace.configUI.showSettings(function(settings) applied = settings; return 
 local tabWindow = frames.PadreSettingsWindow
 local dropdown = frames.PadreUnitFramesDebuffDropdown
 local tabs, tabSave, close = {}, nil, nil
+local tip = {}
+GameTooltip = tip
+function tip:SetOwner(owner) self.owner = owner end
+function tip:IsOwned(owner) return self.owner == owner end
+function tip:SetText(text) self.text = text end
+function tip:Show() self.shown = true end
+function tip:Hide() self.shown = false end
 for _, frame in ipairs(allFrames) do
-    if frame.parent == tabWindow and (frame.text == "Bindings" or frame.text == "Unit Frames") then tabs[frame.text] = frame end
+    if frame.parent == tabWindow and frame.icon then
+        local point = frame.point
+        assert(frame.size[1] == frame.size[2] and point[1] == "BOTTOMLEFT" and point[2] == tabWindow and point[3] == "TOPLEFT" and point[5] >= 0)
+        frame.scripts.OnEnter(frame)
+        assert(tip.shown and tip:IsOwned(frame))
+        tabs[tip.text] = frame
+        frame.scripts.OnLeave(frame)
+        assert(not tip.shown)
+    end
     if frame.parent and frame.parent.parent == tabWindow and frame.text == "Save" then tabSave = frame end
     if frame.parent and frame.parent.parent == tabWindow and frame.text == "Close" then close = frame end
 end
@@ -1023,6 +1047,18 @@ uiNamespace.configUI.showSettings(function() error("unexpected callback") end)
 assert(tabWindow.shown and dropdown.parent.shown and not tabSave.parent.shown)
 tabs.Bindings.scripts.OnClick()
 assert(tabSave.parent.shown and not dropdown.parent.shown)
+assert(tabWindow.padEnabled and UISpecialFrames[#UISpecialFrames] == tabWindow:GetName())
+tabWindow.scripts.OnGamePadButtonDown(tabWindow, "PAD1")
+assert(tabWindow.propagate and tabWindow.shown)
+tabWindow.scripts.OnGamePadButtonDown(tabWindow, "PAD2")
+assert(not tabWindow.propagate and tabWindow.shown)
+tabWindow.scripts.OnGamePadButtonUp(tabWindow, "PAD2")
+assert(not tabWindow.propagate and not tabWindow.shown)
+uiNamespace.configUI.showSettings(function() error("unexpected callback") end)
+local box = tabWindow.boxes.PAD1.base
+box.scripts.OnEscapePressed(box)
+assert(not tabWindow.shown)
+uiNamespace.configUI.showSettings(function() error("unexpected callback") end)
 tabWindow.boxes.PAD1.base:SetText("139")
 tabSave.scripts.OnClick()
 assert(applied and PadreSettings == applied and PadreSettings.PAD1.base == 139 and not tabWindow.shown)
