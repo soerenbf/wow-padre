@@ -132,15 +132,29 @@ local function loadAddon()
     indexes, buttons = {}, {}
     permanent, temporary, frames, allFrames = {}, {}, {}, {}
     PadreSettings, PadreProofTrace = nil, nil
-    dofile("Padre/Padre.lua")
+    local namespace = {}
+    for line in io.lines("Padre/Padre.toc") do
+        local file = line:match("^(%S+%.lua)$")
+        if file then assert(loadfile("Padre/" .. file))("Padre", namespace) end
+    end
     for _, frame in ipairs(allFrames) do
         if frame.events and frame.events.PLAYER_LOGIN then
-            return frames.PadreProofInput, frames.PadreProofCast, frame
+            return frames.PadreProofInput, frames.PadreProofCast, frame, namespace.commands
         end
     end
     error("missing PLAYER_LOGIN handler")
 end
-local inputFrame, castFrame, events = loadAddon()
+local inputFrame, castFrame, events, commands = loadAddon()
+local commandRan = false
+commands.registerCommand("test command", function() commandRan = true end)
+SlashCmdList.PADRE("test command")
+assert(commandRan, "registered command should dispatch by exact name")
+local originalPrint, helpLines = print, {}
+print = function(line) helpLines[#helpLines + 1] = line end
+SlashCmdList.PADRE("help")
+print = originalPrint
+assert(table.concat(helpLines, "\n"):find("/padre padwatch on|off", 1, true))
+assert(not frames.PadreSettingsWindow, "help should not open settings")
 events.scripts.OnEvent(events, "PLAYER_LOGIN")
 assert(type(PadreSettings) == "table")
 for _, face in ipairs({ "PAD1", "PAD2", "PAD3", "PAD4" }) do
@@ -389,6 +403,31 @@ local function update(elapsed)
         if frame.scripts.OnUpdate then frame.scripts.OnUpdate(frame, elapsed) end
     end
 end
+
+local oldPrint, watchLine = print
+print = function(line) watchLine = line end
+combat = true
+SlashCmdList.PADRE("padwatch on")
+edge("PADDUP", true); edge("PADLSTICK", true); edge("PADRSTICK", true)
+update(0.1)
+assert(watchLine == "Padre padwatch: combat L3=down R3=down D-up=down")
+watchLine = nil
+update(0.1)
+assert(watchLine == nil, "unchanged samples should not print")
+buttons[indexes.PADDUP] = nil
+update(0.1)
+assert(watchLine == "Padre padwatch: combat L3=down R3=down D-up=unavailable")
+edge("PADDUP", false); edge("PADLSTICK", false)
+update(0.1)
+assert(watchLine == "Padre padwatch: combat L3=up R3=down D-up=up")
+edge("PADRSTICK", false)
+update(0.1)
+assert(watchLine == "Padre padwatch: combat L3=up R3=up D-up=up")
+SlashCmdList.PADRE("padwatch off")
+local stoppedReads = mappedReads
+update(0.1)
+assert(mappedReads == stoppedReads)
+print, combat = oldPrint, false
 
 -- The peace-only watch reads only while active and disarms after recovery.
 SlashCmdList.PADRE("trace on")

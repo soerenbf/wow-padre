@@ -3,4 +3,13 @@
 ## Notes: Secure controller click-casting for WoW: Forever.
 ## SavedVariables: PadreProofTrace, PadreSettings
 
-Padre.lua
+src/bindings/input.lua
+src/raid.lua
+src/diagnostics/trace.lua
+src/diagnostics/padwatch.lua
+src/diagnostics/probe.lua
+src/config/settings.lua
+src/bindings/routing.lua
+src/config/ui.lua
+src/commands.lua
+src/diagnostics/commands.lua
