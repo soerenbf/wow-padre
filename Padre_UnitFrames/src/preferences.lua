@@ -6,7 +6,10 @@ ns.DebuffMode, ns.EmptySeats, ns.HealthColor = DebuffMode, EmptySeats, HealthCol
 
 local defaults = {
     debuffMode = DebuffMode.ALL, emptySeats = EmptySeats.SHOW, showWhenSolo = false, healthColor = HealthColor.DEFAULT,
+    cardSize = 80, cardGap = 0,
 }
+local geometryLimits = { cardSize = { 72, 120 }, cardGap = { 0, 24 } }
+ns.geometryLimits = geometryLimits
 local preferences = {}
 ns.preferences = preferences
 for key, value in pairs(defaults) do preferences[key] = value end
@@ -16,7 +19,8 @@ local function valid(key, value)
     if key == "emptySeats" then return value == EmptySeats.SHOW or value == EmptySeats.HIDE end
     if key == "healthColor" then return value == HealthColor.DEFAULT or value == HealthColor.CLASS end
     if key == "showWhenSolo" then return type(value) == "boolean" end
-    return false
+    local limits = geometryLimits[key]
+    return limits ~= nil and type(value) == "number" and value >= limits[1] and value <= limits[2] and value % 1 == 0
 end
 
 function ns.loadPreferences()

@@ -32,6 +32,30 @@ local function displayPreference(key, value)
     ns.refreshSettings()
 end
 
+local function addSlider(parent, anchor, x, key, title)
+    local slider = CreateFrame("Slider", nil, parent, "UISliderTemplateWithLabels")
+    slider:SetSize(150, 16)
+    slider:SetPoint("TOP", anchor, "BOTTOM", x, -24)
+    local limits = ns.geometryLimits[key]
+    slider:SetMinMaxValues(limits[1], limits[2])
+    slider:SetValueStep(1)
+    slider:SetObeyStepOnDrag(true)
+    slider.Low:SetText(tostring(limits[1]))
+    slider.High:SetText(tostring(limits[2]))
+
+    local function refresh()
+        slider:SetValue(preferences[key])
+        slider.Text:SetText(title .. ": " .. preferences[key])
+    end
+    slider:SetScript("OnValueChanged", function(_, value)
+        value = math.floor(value + 0.5)
+        if value == preferences[key] or not ns.setPreference(key, value) then return end
+        slider.Text:SetText(title .. ": " .. value)
+        ns.refreshGeometry()
+    end)
+    return slider, refresh
+end
+
 function auras.buildSettings(parent)
     local heading = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     heading:SetPoint("TOP", 0, -70)
@@ -63,7 +87,11 @@ function auras.buildSettings(parent)
             ns.refreshHealthColors()
             ns.refreshSettings()
         end)
+    local size, refreshSize = addSlider(parent, color, -100, "cardSize", "Card size")
+    local _, refreshGap = addSlider(parent, color, 100, "cardGap", "Card spacing")
     function ns.refreshSettings()
+        refreshSize()
+        refreshGap()
         solo:SetChecked(preferences.showWhenSolo)
         UIDropDownMenu_SetText(empty, emptySeatNames[preferences.emptySeats])
         UIDropDownMenu_SetText(debuffs, auras.modeNames[preferences.debuffMode])
@@ -73,7 +101,7 @@ function auras.buildSettings(parent)
 
     local move = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     move:SetSize(110, 24)
-    move:SetPoint("TOP", color, "BOTTOM", 0, -16)
+    move:SetPoint("TOP", size, "BOTTOM", 100, -16)
     move:SetText("Move")
     move:SetScript("OnClick", function()
         if not ns.toggleMove(parent) then

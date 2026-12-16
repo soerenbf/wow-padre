@@ -4,7 +4,7 @@ local function noop() end
 local combat, group, occupied = true, "solo", { player = true }
 local eventFrames, buttons = {}, {}
 local cross, movers, grid = nil, {}, nil
-local settingsPane = { GetFrameLevel = function() return 5 end }
+local settingsPane, sliders
 local function unprotected(self) assert(not combat or not (self.secure or self.protected), "protected mutation in combat") end
 local function widget()
     return {
@@ -30,6 +30,14 @@ local function widget()
         SetWidth = function(self, width) self.width = width end,
         SetJustifyH = function(self, justify) self.justify = justify end,
         SetWordWrap = function(self, wrap) self.wrap = wrap end,
+        SetMaxLines = function(self, lines) self.maxLines = lines end,
+        SetBackdrop = function(self, info) self.backdrop = info end,
+        SetBackdropBorderColor = function(self, ...) self.borderColor = { ... } end,
+        SetAtlas = function(self, atlas) self.atlas = atlas end,
+        SetVertexOffset = function(self, index, x, y)
+            self.vertices = self.vertices or {}
+            self.vertices[index] = { x, y }
+        end,
         GetFont = function() return "mock font path", 12 end,
         SetFont = function(self, font, size, flags) assert(font == "mock font path" and size == 12); self.fontFlags = flags end,
         SetColorTexture = function(self, ...) self.color = { ... } end,
@@ -63,6 +71,11 @@ local function widget()
         end,
     }
 end
+settingsPane = widget()
+settingsPane.GetFrameLevel = function() return 5 end
+function UIDropDownMenu_SetWidth() end
+function UIDropDownMenu_Initialize() end
+function UIDropDownMenu_SetText() end
 local viewportWidth, viewportHeight = 2400, 768
 UIParent = { GetCenter = function() return viewportWidth / 2, viewportHeight / 2 end,
     GetTop = function() return viewportHeight end, GetSize = function() return viewportWidth, viewportHeight end }
@@ -117,6 +130,23 @@ function CreateFrame(kind, name, parent, template)
         if not cross then cross = frame elseif #movers < 2 then movers[#movers + 1] = frame else grid = frame end
     elseif kind == "Frame" and (parent == movers[1] or parent == movers[2]) and parent then
         assert(not combat and not parent.protected)
+    elseif parent == settingsPane then
+        if kind == "Slider" then
+            assert(template == "UISliderTemplateWithLabels")
+            sliders[#sliders + 1] = frame
+            frame.Low, frame.High, frame.Text = widget(), widget(), widget()
+            frame.SetMinMaxValues = function(self, low, high) self.min, self.max = low, high end
+            frame.SetValueStep = function(self, step) self.step = step end
+            frame.SetObeyStepOnDrag = function(self, flag) self.obey = flag end
+            frame.SetValue = function(self, value)
+                assert(value >= self.min and value <= self.max)
+                if value == self.value then return end
+                self.value = value
+                self.scripts.OnValueChanged(self, value)
+            end
+        elseif kind == "CheckButton" then
+            frame.SetChecked = noop
+        end
     elseif kind == "Frame" and not parent then
         eventFrames[#eventFrames + 1] = frame
         local registered = {}
@@ -136,8 +166,8 @@ local function opaque()
     return setmetatable({}, { __index = fail, __lt = fail, __le = fail, __add = fail, __sub = fail,
         __div = fail, __mul = fail, __concat = fail, __tostring = fail })
 end
-local seats = { player = { 0, -108 }, party1 = { 0, 0 }, party2 = { 108, -108 },
-    party3 = { 0, -216 }, party4 = { -108, -108 } }
+local seats = { player = { 0, -1 }, party1 = { 0, 0 }, party2 = { 1, -1 },
+    party3 = { 0, -2 }, party4 = { -1, -1 } }
 local data = {}
 for unit in pairs(seats) do
     data[unit] = { name = opaque(), hp = opaque(), maxHP = opaque(), mp = opaque(), maxMP = opaque(),
@@ -151,11 +181,13 @@ RAID_CLASS_COLORS = setmetatable({ PRIEST = { r = 1, g = 1, b = 1 }, MAGE = { r 
 data.player.class, data.party1.class, data.party2.class, data.party3.class = "PRIEST", "MAGE", secretClass, "UNKNOWN"
 function issecretvalue(value) return value == secretClass or value == secretName end
 function UnitClass(unit) return nil, data[unit].class end
-local glyphs = { PADDUP = "|A:MockDPadUp:18:18|a", PADDRIGHT = "|TMockDPadRight:18:18|t", PADDDOWN = "PADDDOWN" }
-function GetBindingText(key, mode)
-    assert(mode == 1 and (glyphs[key] or key == "PADDLEFT"), "use only the fixed D-pad labels")
-    return glyphs[key]
-end
+local directions = { false, "up", "right", "down", "left" }
+local function seatAtlas(direction) return "gamepad-actionbar-squareslot-generic-dpad" .. direction .. "-normal" end
+C_Texture = { GetAtlasInfo = function(atlas)
+    for i = 2, #directions do if atlas == seatAtlas(directions[i]) then return {} end end
+    error("Unexpected atlas: " .. atlas)
+end }
+function GetBindingText() error("placeholder art must not depend on binding glyphs") end
 function UnitExists(unit) if unit == "target" then return hasTarget end; return occupied[unit] == true end
 function UnitName(unit) return data[unit].name, "Realm" end
 function UnitHealth(unit) return data[unit].hp end
@@ -190,6 +222,7 @@ local function applyVisibility(card)
 end
 function RegisterStateDriver(card, state, rule)
     assert(not combat and card.secure and state == "visibility")
+    assert(card.point and card.size, "secure cards must be laid out before becoming visible")
     if card.attrs.unit == "player" then
         card.soloRule = rule:match("^%[group:raid%] hide; %[group:party%] show; (.+)$")
         assert(card.soloRule == "hide" or card.soloRule == "show" or card.soloRule == "[combat] hide; show")
@@ -246,7 +279,7 @@ local function checkPosition(frame, x, y)
 end
 checkPosition(cross, 0, -39)
 checkPosition(left, 0, -39)
-checkPosition(right, 324, -39)
+checkPosition(right, 240, -39)
 assert(cross.clamped and left.clamped and right.clamped and not right.shown and not grid.shown)
 assert(not PadreUnitFramesSettings.position and not PadreUnitFramesSettings.rightPosition)
 
@@ -258,28 +291,51 @@ for _, card in pairs(buttons) do
     cards[unit] = card
     local point = card.point
     assert(point[1] == "TOP" and point[2] == cross and point[3] == "TOP")
-    assert(point[4] == seat[1] and point[5] == seat[2], "wrong position for " .. unit)
     assert(card.attrs["*type1"] == "target" and card.attrs["*type2"] == "togglemenu")
     assert(card.clicks[1] == "LeftButtonUp" and card.clicks[2] == "RightButtonUp" and not card.scripts.OnClick)
     assert(not card.dragButton and not card.scripts.OnDragStart and not card.scripts.OnDragStop)
-    assert(card.size[1] == 92 and card.size[2] == card.size[1])
-    local debuffs = card.debuffs
-    assert(debuffs.point[1] == "TOPLEFT" and debuffs.point[2] == card and debuffs.point[3] == "BOTTOMLEFT")
-    assert(debuffs.unit == unit and debuffs.rowWidth + debuffs.point[4] <= card.size[1])
 end
 for unit in pairs(seats) do assert(cards[unit], "missing card for " .. unit) end
-local gap = cards.party2.point[4] - cards.player.size[1]
-assert(gap == 16 and -cards.party4.point[4] - cards.player.size[1] == gap)
-local function checkVerticalGap(above, below)
-    assert(above.point[5] - above.size[2] - below.point[5] == gap)
-    assert(gap > above.debuffs.rowHeight - above.debuffs.point[5], "debuff row overlaps the card below")
+local units = { "player", "party1", "party2", "party3", "party4" }
+local function checkLayout(size, gap)
+    local pitch, span = size + gap, 3 * size + 2 * gap
+    for i, unit in ipairs(units) do
+        local card, seat = cards[unit], seats[unit]
+        assert(card.size[1] == size and card.size[2] == size)
+        assert(card.point[4] == seat[1] * pitch and card.point[5] == seat[2] * pitch, "wrong position for " .. unit)
+        local debuffs = card.debuffs
+        local point = debuffs.point
+        assert(debuffs.unit == unit and point[1] == "TOPLEFT" and point[2] == card and point[3] == "BOTTOMLEFT")
+        assert(point[4] > 0 and debuffs.rowWidth + point[4] < size)
+        assert(point[5] < size and point[5] - debuffs.rowHeight > 4, "auras must stay inside and above mana")
+        for _, mover in ipairs(movers) do
+            local placeholder, grab = mover.placeholders[i], mover.grabs[i]
+            assert(placeholder.point[1] == "TOP" and placeholder.point[2] == mover and placeholder.point[3] == "TOP")
+            assert(placeholder.point[4] == card.point[4] and placeholder.point[5] == card.point[5])
+            assert(placeholder.size[1] == size and placeholder.size[2] == size and grab.bounds == placeholder)
+        end
+    end
+    assert(cross.size[1] == span and cross.size[2] == span)
+    for _, mover in ipairs(movers) do assert(mover.size[1] == span and mover.size[2] == span) end
 end
-checkVerticalGap(cards.party1, cards.player)
-checkVerticalGap(cards.player, cards.party3)
-local bottom = cards.party3
-assert(cross.size[1] == 3 * bottom.size[1] + 2 * gap)
-assert(cross.size[2] == -bottom.point[5] + bottom.size[2] + bottom.debuffs.rowHeight - bottom.debuffs.point[5])
-for _, mover in ipairs(movers) do assert(mover.size[1] == cross.size[1] and mover.size[2] == cross.size[2]) end
+checkLayout(80, 0)
+assert(not PadreUnitFramesSettings.cardSize and not PadreUnitFramesSettings.cardGap)
+sliders = {}
+namespace.auras.buildSettings(settingsPane)
+settingsPane.scripts.OnShow(settingsPane)
+local sizeSlider, gapSlider = sliders[1], sliders[2]
+assert(sizeSlider.min == 72 and sizeSlider.max == 120 and sizeSlider.step == 1 and sizeSlider.obey)
+assert(gapSlider.min == 0 and gapSlider.max == 24 and gapSlider.step == 1 and gapSlider.obey)
+assert(sizeSlider.value == 80 and sizeSlider.Text.text == "Card size: 80")
+assert(gapSlider.value == 0 and gapSlider.Text.text == "Card spacing: 0")
+sizeSlider:SetValue(120)
+gapSlider:SetValue(24)
+checkLayout(120, 24)
+checkPosition(cross, 0, -39)
+checkPosition(right, 432, -39)
+assert(not PadreUnitFramesSettings.position and not PadreUnitFramesSettings.rightPosition)
+sizeSlider:SetValue(80)
+gapSlider:SetValue(0)
 
 local function checkShown(...)
     local expected = {}
@@ -310,7 +366,6 @@ local function checkEdit(active)
         for _, grab in ipairs(mover.grabs) do assert(grab.shown == active) end
     end
 end
-local units = { "player", "party1", "party2", "party3", "party4" }
 local function checkEmpty(mover, ...)
     local expected = {}
     for _, i in ipairs({ ... }) do expected[i] = true end
@@ -359,36 +414,32 @@ grid.scripts.OnSizeChanged(grid, 800, 600)
 assert(grid.textures[1].size[2] == 600 and not grid.textures[lineCount].shown)
 grid.scripts.OnSizeChanged(grid, 2400, 768)
 assert(#grid.textures == lineCount and grid.textures[lineCount].shown, "resize reuses grid lines")
-local symbols = { "+", glyphs.PADDUP, glyphs.PADDRIGHT, "Down", "Left" }
 for _, mover in ipairs(movers) do
     assert(mover.strata == "DIALOG")
     local upper = mover.grabs[2]
     assert(upper.labels[1] == mover.stick and upper.level == settingsPane:GetFrameLevel(),
         "stick labels must be drawn on the raised drag layer")
-    for i, unit in ipairs(units) do
-        local placeholder, grab, card = mover.placeholders[i], mover.grabs[i], cards[unit]
+    for i, placeholder in ipairs(mover.placeholders) do
+        local grab = mover.grabs[i]
         assert(placeholder.mouse == false and not placeholder.dragButton and not placeholder.scripts.OnClick)
-        assert(placeholder.point[1] == "TOP" and placeholder.point[2] == mover and placeholder.point[3] == "TOP")
-        assert(placeholder.point[4] == card.point[4] and placeholder.point[5] == card.point[5])
-        assert(placeholder.size[1] == card.size[1] and placeholder.size[2] == card.size[2])
-        assert(placeholder.labels[1].text == symbols[i])
-        local color = placeholder.textures[1].color
-        assert(color[1] == color[2] and color[2] == color[3] and color[4] > 0 and color[4] < 1)
-        assert(grab.bounds == placeholder and grab.level == settingsPane:GetFrameLevel())
+        assert(placeholder.backdrop.edgeSize == 1 and placeholder.borderColor[1] < 0.3)
+        if directions[i] then
+            assert(placeholder.textures[1].atlas == seatAtlas(directions[i]) and #placeholder.labels == 0)
+        else
+            assert(placeholder.labels[1].text == "+")
+        end
+        assert(grab.level == settingsPane:GetFrameLevel())
         local surface = grab.textures[1]
         assert(surface and surface.bounds == grab and surface.color[4] > 0 and surface.color[4] < 1,
             "each drag hitbox needs its own visible surface, even over settings or an occupied card")
         assert(grab.mouse and grab.dragButton == "LeftButton")
     end
 end
-glyphs.PADDDOWN = "|A:MockDPadDown:18:18|a"
-fire("GAME_PAD_ACTIVE_CHANGED")
-assert(left.placeholders[4].labels[1].text == glyphs.PADDDOWN and right.placeholders[4].labels[1].text == glyphs.PADDDOWN)
 checkEdit(true)
 local grab = startDrag(left, 2)
 dragTo(left, 93, -122)
 checkPosition(cross, 93, -122)
-checkPosition(right, 324, -39)
+checkPosition(right, 240, -39)
 dragTo(left, 140, -170, false) -- Drop reads final native position even without another OnUpdate.
 drop(grab)
 checkPosition(cross, 140, -170)
@@ -396,6 +447,14 @@ grab = startDrag(right, 5)
 dragTo(right, 550, -220)
 drop(grab)
 checkPosition(cross, 140, -170)
+checkPosition(right, 550, -220)
+sizeSlider:SetValue(72)
+checkLayout(72, 0)
+gapSlider:SetValue(11)
+checkLayout(72, 11)
+assert(4 * (grid.textures[2].point[4] - grid.textures[1].point[4]) == 83)
+checkPosition(cross, 140, -170)
+checkPosition(left, 140, -170)
 checkPosition(right, 550, -220)
 assert(not PadreUnitFramesSettings.position and not PadreUnitFramesSettings.rightPosition, "drops must not save")
 assert(toggleMove())
@@ -419,7 +478,7 @@ checkRestored()
 grab.scripts.OnDragStart(grab)
 assert(not right.moving, "locked cards must not start a drag")
 for unit, card in pairs(cards) do
-    assert(card.point[2] == cross and card.point[4] == seats[unit][1] and card.point[5] == seats[unit][2])
+    assert(card.point[2] == cross)
     assert(card.attrs.unit == unit and card.attrs["*type1"] == "target" and card.attrs["*type2"] == "togglemenu")
 end
 
@@ -456,6 +515,17 @@ combat = false
 fire("PLAYER_REGEN_ENABLED")
 checkRestored()
 checkEdit(false)
+
+combat = true
+sizeSlider:SetValue(96)
+gapSlider:SetValue(6)
+assert(PadreUnitFramesSettings.cardSize == 96 and PadreUnitFramesSettings.cardGap == 6)
+assert(sizeSlider.Text.text == "Card size: 96" and gapSlider.Text.text == "Card spacing: 6")
+checkLayout(72, 11)
+combat = false
+fire("PLAYER_REGEN_ENABLED")
+checkLayout(96, 6)
+checkRestored()
 
 roster("party", "party1", "party2")
 checkShown("player", "party1", "party2")
@@ -509,8 +579,10 @@ for unit, card in pairs(cards) do
     assert(mana.points.BOTTOMLEFT[2] == health and mana.points.BOTTOMRIGHT[2] == health)
     local tl, br = health.points.TOPLEFT, health.points.BOTTOMRIGHT
     assert(tl[2] == card and tl[4] == 1 and tl[5] == -1 and br[2] == card and br[4] == -1 and br[5] == 1)
-    assert(name.point[1] == "CENTER" and name.justify == "CENTER" and name.fontFlags == "OUTLINE" and not name.wrap
-        and name.width < card.size[1])
+    assert(name.justify == "CENTER" and name.fontFlags == "OUTLINE" and not name.wrap and name.maxLines == 1)
+    local nameLeft, nameRight = name.points.LEFT, name.points.RIGHT
+    assert(nameLeft[2] == health and nameLeft[3] == "LEFT" and nameLeft[4] == 3 and nameLeft[5] == 0)
+    assert(nameRight[2] == health and nameRight[3] == "RIGHT" and nameRight[4] == -3 and nameRight[5] == 0)
     assert(target.textColor[1] > rangeFrame.labels[1].textColor[1])
     checkHealthColor(card, 0.20, 0.70, 0.35)
     assert(card.debuffs.refreshes == 3, "refresh each aura container once per roster or spell event")
@@ -556,7 +628,7 @@ checkEmpty(left)
 roster("solo")
 checkShown()
 checkEmpty(left)
-assert(cards.party2.point[4] == seats.party2[1] and cards.party2.attrs.unit == "party2", "changing roster must not reseat cards")
+assert(cards.party2.point[4] == 102 and cards.party2.attrs.unit == "party2", "changing roster must not reseat cards")
 
 mode("all")
 assert(SLASH_PADREUNITFRAMES1 == "/padreuf")
@@ -607,6 +679,7 @@ checkPosition(movers[2], 550, -220)
 assert(not movers[2].shown and not grid.shown and namespace.auras.getMode() == "off")
 assert(namespace.preferences.showWhenSolo and namespace.preferences.emptySeats == "hide" and persisted.preserved)
 assert(namespace.preferences.healthColor == namespace.HealthColor.CLASS)
+assert(namespace.preferences.cardSize == 96 and namespace.preferences.cardGap == 6 and cross.size[1] == 300)
 for _, card in pairs(buttons) do
     assert(not card.debuffs.enabled and card.shown == (card.attrs.unit == "player"))
     if card.shown then checkHealthColor(card, 1, 1, 1) end
@@ -615,10 +688,10 @@ assert(PadreSettings == bindingSettings)
 
 -- Keep both old anchors and aura values without rewriting storage.
 local legacy = { debuffMode = "mine", position = { x = 70, y = -80 }, rightPosition = { x = 628, y = -39 },
-    emptySeats = "unknown", showWhenSolo = false, healthColor = "unknown" }
+    emptySeats = "unknown", showWhenSolo = false, healthColor = "unknown", cardSize = math.huge, cardGap = 2.5 }
 local legacyLeft, legacyRight = legacy.position, legacy.rightPosition
 PadreUnitFramesSettings = legacy
-GetBindingText = nil
+C_Texture.GetAtlasInfo = function() return nil end
 namespace = loadCompanion()
 fire("ADDON_LOADED", "Padre_UnitFrames")
 checkPosition(cross, 70, -80)
@@ -629,15 +702,30 @@ assert(namespace.auras.getMode() == "mine" and namespace.preferences.emptySeats 
 assert(namespace.preferences.healthColor == namespace.HealthColor.DEFAULT and legacy.healthColor == "unknown")
 assert(not namespace.setPreference("healthColor", "unknown") and not namespace.setPreference("showWhenSolo", "true")
     and not namespace.setPreference("debuffMode", "unknown"))
-local ascii = { "+", "Up", "Right", "Down", "Left" }
+assert(namespace.preferences.cardSize == 80 and namespace.preferences.cardGap == 0 and cross.size[1] == 240)
+assert(not namespace.setPreference("cardSize", 71) and not namespace.setPreference("cardSize", "80"))
+assert(not namespace.setPreference("cardGap", -1) and not namespace.setPreference("cardGap", 0 / 0))
+assert(legacy.cardSize == math.huge and legacy.cardGap == 2.5)
+local tips = { false, { 1, 3, 11, 0 }, { 3, 4, 0, -11 }, { 2, 4, 11, 0 }, { 1, 2, 0, -11 } }
 for _, mover in ipairs(movers) do
-    for i, placeholder in ipairs(mover.placeholders) do assert(placeholder.labels[1].text == ascii[i]) end
+    for i, placeholder in ipairs(mover.placeholders) do
+        local fill, arrow = placeholder.textures[1], placeholder.textures[2]
+        assert(fill.color[4] < 1 and not fill.atlas)
+        if tips[i] then
+            local tip = tips[i]
+            assert(#placeholder.labels == 0 and arrow.color[1] == placeholder.borderColor[1] and arrow.color[1] < fill.color[1])
+            assert(arrow.vertices[tip[1]][1] == tip[3] and arrow.vertices[tip[1]][2] == tip[4])
+            assert(arrow.vertices[tip[2]][1] == -tip[3] and arrow.vertices[tip[2]][2] == -tip[4])
+        else
+            assert(placeholder.labels[1].text == "+")
+        end
+    end
 end
 legacy.rightPosition = { x = math.huge, y = 0 }
 namespace = loadCompanion()
 fire("ADDON_LOADED", "Padre_UnitFrames")
 checkPosition(cross, 70, -80)
-checkPosition(movers[2], 394, -80)
+checkPosition(movers[2], 310, -80)
 for _, card in pairs(buttons) do assert(not card.shown) end
 
 local function checkRightDefault(width, height, x, y, rx, ry)
@@ -652,9 +740,9 @@ local function checkRightDefault(width, height, x, y, rx, ry)
     namespace.cancelMove()
     assert(PadreUnitFramesSettings.position == position and not PadreUnitFramesSettings.rightPosition)
 end
-checkRightDefault(1366, 768, 377, -230, 53, -230) -- Right-edge legacy L3: R3 fits on the left.
-checkRightDefault(768, 768, 0, -39, 230, -377) -- Neither horizontal side fits, so stagger down.
-checkRightDefault(768, 550, 80, -100, -230, -228) -- Neither axis has a full gap; take the farther edges.
+checkRightDefault(1366, 768, 377, -230, 137, -230) -- Right-edge legacy L3: R3 fits on the left.
+checkRightDefault(700, 768, 0, -39, 230, -279) -- Neither horizontal side fits, so stagger down.
+checkRightDefault(700, 350, 5, -48, -230, -110) -- Neither axis has a full gap; take the farther edges.
 
 -- Resize after restore; the old R3 offset overlaps L3 once the client clamps L3.
 viewportWidth, viewportHeight = 1920, 768
@@ -662,12 +750,38 @@ local widePosition = { x = 620, y = -230 }
 PadreUnitFramesSettings = { position = widePosition }
 namespace = loadCompanion()
 fire("ADDON_LOADED", "Padre_UnitFrames")
-checkPosition(movers[2], 296, -230)
+checkPosition(movers[2], 380, -230)
 viewportWidth = 1366
-movers[1].nativeX = UIParent:GetCenter() + 529
+movers[1].nativeX = UIParent:GetCenter() + 563
 assert(namespace.toggleMove(settingsPane))
-checkPosition(movers[1], 529, -230)
-checkPosition(movers[2], 205, -230)
+checkPosition(movers[1], 563, -230)
+checkPosition(movers[2], 323, -230)
 namespace.cancelMove()
 assert(PadreUnitFramesSettings.position == widePosition and not PadreUnitFramesSettings.rightPosition)
+
+-- Growing the default crosses in Move must not lock in overlapping tiles.
+viewportWidth, PadreUnitFramesSettings = 2400, {}
+namespace = loadCompanion()
+fire("ADDON_LOADED", "Padre_UnitFrames")
+sliders = {}
+namespace.auras.buildSettings(settingsPane)
+settingsPane.scripts.OnShow(settingsPane)
+assert(toggleMove())
+checkPosition(movers[2], 240, -39)
+sliders[1]:SetValue(120)
+checkPosition(movers[2], 360, -39)
+local leftGrab = startDrag(movers[1], 2)
+dragTo(movers[1], 40, -80)
+leftGrab.scripts.OnDragStop(leftGrab)
+sliders[2]:SetValue(8)
+checkPosition(movers[2], 424, -80) -- Current L3 draft plus new geometry, not original L3.
+assert(not PadreUnitFramesSettings.position and not PadreUnitFramesSettings.rightPosition)
+assert(toggleMove())
+local lockedRight = PadreUnitFramesSettings.rightPosition
+assert(lockedRight.x == 424 and lockedRight.y == -80)
+assert(toggleMove())
+sliders[2]:SetValue(0)
+checkPosition(movers[2], 424, -80)
+namespace.cancelMove()
+assert(PadreUnitFramesSettings.rightPosition == lockedRight)
 print("unit-frames proof: passed (two-cross layout, preferences, mocked API boundary and raid seat inspection)")

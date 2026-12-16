@@ -5,8 +5,7 @@ ns.auras = auras
 local preferences, DebuffMode = ns.preferences, ns.DebuffMode
 local filters = { [DebuffMode.ALL] = "HARMFUL|DISPELLABLE", [DebuffMode.MINE] = "HARMFUL|RAID" }
 local containers = {}
-local iconSize, rowMargin = 12, 2
-auras.rowDepth = iconSize + rowMargin
+local iconSize = 9
 PadreUnitFramesAuras = auras
 
 local function makeDebuffButton(button)
@@ -33,10 +32,10 @@ end
 
 function auras.attach(card, unit)
     local container = CreateFrame("AuraContainer", nil, card, "CustomAuraContainerTemplate")
-    container:SetPoint("TOPLEFT", card, "BOTTOMLEFT", 1, -rowMargin)
+    container:SetPoint("TOPLEFT", card, "BOTTOMLEFT", 2, 15)
     container:SetUnit(unit)
     container:SetEditModePreviewEnabled(false)
-    -- shortcut: cap the proof at one row so debuffs fit between cards; revisit if more icons are needed.
+    -- Seven icons plus spacing and the inset fit inside the 72-unit minimum card.
     local mode = preferences.debuffMode
     container:AddAuraGroup("debuffs", filters[mode] or filters[DebuffMode.ALL], {
         maxFrameCount = 7, initializeFrame = makeDebuffButton, layout = { elementSpacing = 1 },

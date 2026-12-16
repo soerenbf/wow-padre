@@ -76,6 +76,13 @@ function CreateFrame(_, name, parent, template)
     function frame:GetChecked() return self.checked end
     function frame:GetText() return self.text or "" end
     function frame:CreateFontString() return CreateFrame("FontString") end
+    if template == "UISliderTemplateWithLabels" then
+        frame.Text, frame.Low, frame.High = frame:CreateFontString(), frame:CreateFontString(), frame:CreateFontString()
+        function frame:SetMinMaxValues() end
+        function frame:SetValueStep() end
+        function frame:SetObeyStepOnDrag() end
+        function frame:SetValue(value) self.value = value end
+    end
     function frame:SetAlpha(alpha) self.alpha = alpha end
     function frame:SetPoint(...) self.point = { ... } end
     function frame:SetAllPoints(...) end
