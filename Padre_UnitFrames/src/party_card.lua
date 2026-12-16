@@ -1,8 +1,8 @@
+local _, ns = ...
+local auras = ns.auras
 local unit = "party1"
-local filters = { all = "HARMFUL|DISPELLABLE", mine = "HARMFUL|RAID" }
-local modeNames = { all = "All dispellable", mine = "Only what I can dispel", off = "Off" }
 
-local function MakeBar(parent, top, height, r, g, b)
+local function makeBar(parent, top, height, r, g, b)
     local bar = CreateFrame("StatusBar", nil, parent)
     bar:SetPoint("TOPLEFT", parent, "TOPLEFT", 5, top)
     bar:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -5, top)
@@ -15,42 +15,7 @@ local function MakeBar(parent, top, height, r, g, b)
     return bar
 end
 
-local function MakeDebuffButton(button)
-    button:SetSize(24, 24)
-    button:EnableMouse(false)
-    local icon = button:CreateTexture(nil, "ARTWORK")
-    icon:SetAllPoints()
-    button:SetIcon(icon)
-    local border = button:CreateTexture(nil, "OVERLAY")
-    border:SetAllPoints()
-    button:AddDispelTypeTexture(border, { style = Enum.CustomAuraButtonDispelTypeTextureStyle.BorderWithIcon })
-end
-
-local function InspectRaidSeats()
-    local snapshot, reason
-    if PadreGetRaidSeatSnapshot then snapshot, reason = PadreGetRaidSeatSnapshot() end
-    if not snapshot then
-        print("Padre Unit Frames: no raid seat snapshot (" .. (reason or "readback-unavailable") .. ").")
-        return
-    end
-    for _, stick in ipairs({ "L3", "R3" }) do
-        local seats = snapshot[stick]
-        if seats then
-            local labels = {}
-            for i, direction in ipairs({ "center", "up", "right", "down", "left" }) do
-                local token = seats[i]
-                local name = token and UnitName(token)
-                if issecretvalue and issecretvalue(name) then name = nil end
-                labels[i] = direction .. "=" .. (token or "-") .. (name and ":" .. name or "")
-            end
-            print("Padre Unit Frames: " .. stick .. " " .. table.concat(labels, " "))
-        else
-            print("Padre Unit Frames: " .. stick .. " has no subgroup.")
-        end
-    end
-end
-
-local function MakeCard(events)
+local function makeCard(events)
     local card = CreateFrame("Button", "PadreUnitFramesParty1", UIParent, "SecureUnitButtonTemplate")
     card:Hide()
     card:SetSize(196, 60)
@@ -79,52 +44,30 @@ local function MakeCard(events)
     rangeText:SetPoint("BOTTOMRIGHT", -5, 4)
     rangeText:SetText("Out of range")
 
-    local health = MakeBar(card, -18, 16, 0.20, 0.70, 0.35)
-    local mana = MakeBar(card, -37, 6, 0.25, 0.50, 0.95)
+    local health = makeBar(card, -18, 16, 0.20, 0.70, 0.35)
+    local mana = makeBar(card, -37, 6, 0.25, 0.50, 0.95)
     local manaType = Enum.PowerType.Mana
 
-    local auras = CreateFrame("AuraContainer", nil, card, "CustomAuraContainerTemplate")
-    auras:SetPoint("TOPLEFT", card, "BOTTOMLEFT", 0, -3)
-    auras:SetUnit(unit)
-    auras:SetEditModePreviewEnabled(false)
-    -- shortcut: one row of seven debuffs for the proof, revisit overflow with the full layout.
-    auras:AddAuraGroup("debuffs", filters.all, {
-        maxFrameCount = 7, initializeFrame = MakeDebuffButton, layout = { elementSpacing = 3 },
-    })
-    auras:SetEnabled(true)
+    auras.attach(card, unit)
 
-    SLASH_PADREUNITFRAMES1 = "/padreuf"
-    SlashCmdList.PADREUNITFRAMES = function(message)
-        local mode = message:match("^%s*(%a+)%s*$")
-        mode = mode and mode:lower()
-        if mode == "seats" then return InspectRaidSeats() end
-        if not modeNames[mode] then
-            print("Padre Unit Frames: /padreuf all|mine|off|seats")
-            return
-        end
-        if filters[mode] then auras:SetAuraGroupFilterString("debuffs", filters[mode]) end
-        auras:SetEnabled(mode ~= "off")
-        print("Padre Unit Frames: " .. modeNames[mode])
-    end
-
-    local function HideTooltip()
+    local function hideTooltip()
         if GameTooltip:IsOwned(card) then GameTooltip:Hide() end
     end
-    local function UpdateTooltip()
+    local function updateTooltip()
         if UnitExists(unit) and GameTooltip:SetUnit(unit) then
             GameTooltip:Show()
         else
-            HideTooltip()
+            hideTooltip()
         end
     end
     card:SetScript("OnEnter", function()
         GameTooltip:SetOwner(card, "ANCHOR_RIGHT")
-        UpdateTooltip()
+        updateTooltip()
     end)
-    card:SetScript("OnLeave", HideTooltip)
-    card:SetScript("OnHide", HideTooltip)
+    card:SetScript("OnLeave", hideTooltip)
+    card:SetScript("OnHide", hideTooltip)
 
-    local function UpdateCard()
+    local function updateCard()
         if not card:IsShown() or not UnitExists(unit) then return end
         -- Forward potentially secret values to native display methods without inspecting them.
         local unitName = UnitName(unit)
@@ -145,16 +88,16 @@ local function MakeCard(events)
         range:SetAlphaFromBoolean(checked, 1, 0)
         rangeText:SetAlphaFromBoolean(inRange, 0, 1)
     end
-    card:SetScript("OnShow", UpdateCard)
+    card:SetScript("OnShow", updateCard)
     events:SetScript("OnEvent", function(_, event)
         if event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ENTERING_WORLD" then
-            auras:UpdateAllAuras()
-            if GameTooltip:IsOwned(card) then UpdateTooltip() end
+            auras.refresh()
+            if GameTooltip:IsOwned(card) then updateTooltip() end
         elseif event == "SPELLS_CHANGED" then
-            auras:UpdateAllAuras()
+            auras.refresh()
             return
         end
-        UpdateCard()
+        updateCard()
     end)
     for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "GROUP_ROSTER_UPDATE", "PLAYER_TARGET_CHANGED", "SPELLS_CHANGED" }) do
         events:RegisterEvent(event)
@@ -171,8 +114,8 @@ if InCombatLockdown() then
     events:RegisterEvent("PLAYER_REGEN_ENABLED")
     events:SetScript("OnEvent", function(self)
         self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-        MakeCard(self)
+        makeCard(self)
     end)
 else
-    MakeCard(events)
+    makeCard(events)
 end

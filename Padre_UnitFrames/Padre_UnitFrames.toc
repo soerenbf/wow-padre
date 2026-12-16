@@ -3,4 +3,7 @@
 ## Notes: Optional party1 card for WoW: Forever. /padreuf all|mine|off
 ## Dependencies: Padre, Blizzard_AuraContainer
 
-Padre_UnitFrames.lua
+src/auras.lua
+src/diagnostics/seats.lua
+src/party_card.lua
+src/commands.lua

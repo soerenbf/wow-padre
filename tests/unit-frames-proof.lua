@@ -112,10 +112,18 @@ GameTooltip = {
     Hide = function(self) self.shown, self.owner = false, nil end,
 }
 
-assert(loadfile("Padre_UnitFrames/Padre_UnitFrames.lua"))()
+local namespace = {}
+for line in io.lines("Padre_UnitFrames/Padre_UnitFrames.toc") do
+    local file = line:match("^(%S+%.lua)$")
+    if file then assert(loadfile("Padre_UnitFrames/" .. file))("Padre_UnitFrames", namespace) end
+end
 assert(events.registered.PLAYER_REGEN_ENABLED and not card, "defer secure setup during lockdown")
+local mode = SlashCmdList.PADREUNITFRAMES
+mode("mine")
+assert(not card and not auras, "selecting a mode must not force card creation in combat")
 combat = false
 events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
+assert(auras.enabled and auras.filter == "HARMFUL|RAID", "apply queued aura mode when the card appears")
 assert(not events.registered.PLAYER_REGEN_ENABLED and not card.shown)
 assert(card.attrs.unit == "party1" and card.attrs["*type1"] == "target" and card.attrs["*type2"] == "togglemenu")
 assert(card.clicks[1] == "LeftButtonUp" and card.clicks[2] == "RightButtonUp" and not card.scripts.OnClick)
@@ -141,7 +149,7 @@ assert(labels[3].text == "Offline")
 events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
 assert(auras.updated)
 
-local mode = SlashCmdList.PADREUNITFRAMES
+mode("all")
 assert(SLASH_PADREUNITFRAMES1 == "/padreuf" and auras.enabled and auras.filter == "HARMFUL|DISPELLABLE")
 mode("mine")
 assert(auras.enabled and auras.filter == "HARMFUL|RAID")
