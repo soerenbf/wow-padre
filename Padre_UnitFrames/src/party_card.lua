@@ -6,6 +6,10 @@ local seats = {
     { "party3", 0, -2, "down" }, { "party4", -1, -1, "left" },
 }
 local white = "Interface\\Buttons\\WHITE8X8"
+local predictionEvents = { UNIT_HEAL_PREDICTION = true, UNIT_ABSORB_AMOUNT_CHANGED = true,
+    UNIT_HEAL_ABSORB_AMOUNT_CHANGED = true }
+local healthEvents = { UNIT_HEALTH = true, UNIT_MAXHEALTH = true, UNIT_CONNECTION = true, UNIT_FLAGS = true,
+    GROUP_ROSTER_UPDATE = true, PLAYER_ENTERING_WORLD = true }
 local cross, movers, grid, editing, dragging, playerRule
 local rightUsesDefault, hiddenPartyFrame
 local cards = {}
@@ -140,6 +144,7 @@ local function makeCard(parent, unit)
     local health, depleted = makeBar(card)
     health:SetPoint("TOPLEFT", card, "TOPLEFT", 1, -1)
     health:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -1, 1)
+    local refreshPrediction, sizePrediction = ns.attachHealthPrediction(card, health, border, depleted)
     function card:UpdateHealthColor()
         if not self:IsShown() then return end
         local r, g, b = healthColor(unit)
@@ -159,9 +164,10 @@ local function makeCard(parent, unit)
     name:SetPoint("LEFT", health, "LEFT", 3, 2)
     name:SetPoint("RIGHT", health, "RIGHT", -3, 2)
     local nameFont, nameSize, nameFlags = name:GetFont()
-    function card:FitName(size)
+    function card:LayoutContent(size)
         -- At small sizes, keep the line above both full debuff grids.
         name:SetFont(nameFont, math.min(nameSize, size - 61), nameFlags)
+        if sizePrediction then sizePrediction(size - 2) end
     end
     name:SetJustifyH("CENTER")
     name:SetWordWrap(false)
@@ -204,19 +210,29 @@ local function makeCard(parent, unit)
     end)
     card:SetScript("OnLeave", hideTooltip)
     card:SetScript("OnHide", function()
+        if refreshPrediction then refreshPrediction() end
         hideTooltip()
         refreshPlaceholders()
         ns.refreshPartyReplacement()
     end)
 
-    local function updateCard()
-        if not card:IsShown() or not UnitExists(unit) then return end
+    local function updateCard(event)
+        if not card:IsShown() then return end
+        if not UnitExists(unit) then
+            if refreshPrediction then refreshPrediction() end
+            return
+        end
         -- Forward potentially secret values to native display methods without inspecting them.
+        local maxHealth = UnitHealthMax(unit)
+        health:SetMinMaxValues(0, maxHealth)
+        health:SetValue(UnitHealth(unit))
+        if refreshPrediction and (not event or healthEvents[event] or predictionEvents[event]) then
+            refreshPrediction(unit, maxHealth)
+        end
+        if predictionEvents[event] then return end
         local unitName = UnitName(unit)
         name:SetText(unitName)
         card:UpdateHealthColor()
-        health:SetMinMaxValues(0, UnitHealthMax(unit))
-        health:SetValue(UnitHealth(unit))
         local usesMana = UnitPowerType(unit) == manaType
         mana:SetShown(usesMana)
         if usesMana then
@@ -247,7 +263,7 @@ local function makeCard(parent, unit)
             refreshAuras(event)
             return
         end
-        updateCard()
+        updateCard(event)
     end)
     for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "GROUP_ROSTER_UPDATE", "PLAYER_TARGET_CHANGED", "SPELLS_CHANGED",
         "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }) do
@@ -256,6 +272,9 @@ local function makeCard(parent, unit)
     for _, event in ipairs({ "UNIT_NAME_UPDATE", "UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_POWER_UPDATE",
         "UNIT_MAXPOWER", "UNIT_DISPLAYPOWER", "UNIT_CONNECTION", "UNIT_FLAGS", "UNIT_IN_RANGE_UPDATE" }) do
         events:RegisterUnitEvent(event, unit)
+    end
+    if refreshPrediction then
+        for event in pairs(predictionEvents) do events:RegisterUnitEvent(event, unit) end
     end
     return card
 end
@@ -362,7 +381,7 @@ function ns.refreshGeometry()
         for _, mover in ipairs(movers) do mover:SetSize(crossSize, crossSize) end
         for i, seat in ipairs(seats) do
             layoutSeat(cards[i], cross, seat)
-            cards[i]:FitName(cardSize)
+            cards[i]:LayoutContent(cardSize)
             for _, mover in ipairs(movers) do layoutSeat(mover.placeholders[i], mover, seat) end
         end
         if editing and rightUsesDefault then placeDefaultRight() end

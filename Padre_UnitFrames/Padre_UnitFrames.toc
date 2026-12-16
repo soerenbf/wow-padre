@@ -8,5 +8,6 @@ src/preferences.lua
 src/auras.lua
 src/settings.lua
 src/diagnostics/seats.lua
+src/health_prediction.lua
 src/party_card.lua
 src/commands.lua
