@@ -108,16 +108,22 @@ local function makeCard(parent, unit)
     name:SetMaxLines(1)
     local target = makeTargetCue(health, card)
     local state = makeLabel(health, "GameFontHighlightSmall")
-    state:SetPoint("BOTTOM", 0, 17)
+    state:SetPoint("LEFT", health, "CENTER", 11, 15)
+    state:SetPoint("RIGHT", health, "RIGHT", -1, 15)
+    state:SetWordWrap(false)
+    state:SetMaxLines(1)
 
     local range = CreateFrame("Frame", nil, health)
     range:SetAllPoints()
     local rangeText = makeLabel(range, "GameFontHighlightSmall")
-    rangeText:SetPoint("TOP", 0, -17)
+    rangeText:SetPoint("LEFT", range, "LEFT", 1, 15)
+    rangeText:SetPoint("RIGHT", range, "CENTER", -11, 15)
+    rangeText:SetWordWrap(false)
+    rangeText:SetMaxLines(1)
     rangeText:SetTextColor(0.69, 0.80, 0.94)
-    rangeText:SetText("Out of range")
+    rangeText:SetText("Far")
 
-    local debuffs = auras.attach(card, unit)
+    local refreshAuras = auras.attach(card, unit)
 
     local function hideTooltip()
         if GameTooltip:IsOwned(card) then GameTooltip:Hide() end
@@ -169,15 +175,16 @@ local function makeCard(parent, unit)
     local events = CreateFrame("Frame")
     events:SetScript("OnEvent", function(_, event)
         if event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ENTERING_WORLD" then
-            debuffs:UpdateAllAuras()
+            refreshAuras(event)
             if GameTooltip:IsOwned(card) then updateTooltip() end
-        elseif event == "SPELLS_CHANGED" then
-            debuffs:UpdateAllAuras()
+        elseif event == "SPELLS_CHANGED" or event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
+            refreshAuras(event)
             return
         end
         updateCard()
     end)
-    for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "GROUP_ROSTER_UPDATE", "PLAYER_TARGET_CHANGED", "SPELLS_CHANGED" }) do
+    for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "GROUP_ROSTER_UPDATE", "PLAYER_TARGET_CHANGED", "SPELLS_CHANGED",
+        "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }) do
         events:RegisterEvent(event)
     end
     for _, event in ipairs({ "UNIT_NAME_UPDATE", "UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_POWER_UPDATE",
