@@ -56,11 +56,15 @@ function methods:CreateFontString() return widget(self) end
 function methods:GetFont() return "font", 12, "OUTLINE" end
 function methods:SetStatusBarTexture() self.fill = widget(self) end
 function methods:GetStatusBarTexture() return self.fill end
-function methods:SetMinMaxValues(min, max) assert(min == 0); self.max = max end
+function methods:SetMinMaxValues(min, max)
+    assert(min == 0 or (self.bounds == self.parent and self.parent.height == 5))
+    self.min, self.max = min, max
+end
+function methods:SetStatusBarColor(...) self.color = { ... } end
 function methods:SetValue(value) self.value = value end
 function methods:SetAlphaFromBoolean(flag, yes, no) self.flag, self.yes, self.no = flag, yes, no end
 for _, key in ipairs({ "SetClampedToScreen", "SetMovable", "SetFrameStrata", "SetBackdrop", "SetBackdropBorderColor",
-    "SetColorTexture", "SetStatusBarColor", "SetVertexOffset", "SetFont", "SetText", "SetJustifyH", "SetWordWrap",
+    "SetColorTexture", "SetVertexOffset", "SetFont", "SetText", "SetJustifyH", "SetWordWrap",
     "SetMaxLines", "SetTextColor", "RegisterForClicks", "RegisterForDrag" }) do methods[key] = noop end
 
 UIParent = widget()
@@ -90,13 +94,13 @@ function CreateFrame(kind, name, parent, template)
     return frame
 end
 
-local function fire(event, argument)
+local function fire(event, argument, ...)
     local count = 0
     for _, frame in ipairs(eventFrames) do
         local registered = frame.events[event]
         if registered == true or registered and registered == argument then
             count = count + 1
-            frame.scripts.OnEvent(frame, event, argument)
+            frame.scripts.OnEvent(frame, event, argument, ...)
         end
     end
     return count
@@ -194,3 +198,126 @@ combat = false
 fire("PLAYER_REGEN_ENABLED")
 assert(incoming.width == 94 and absorb.width == 94)
 print("health-prediction: passed (native API wiring, per-unit refresh, clearing, layout and fallback)")
+
+-- Player mana uses its own native bar pair; no predictive party fill or cast subscription.
+local rawMana, secret, secretNumber = opaque(), opaque(), 77
+local inaccessible = opaque()
+function issecretvalue(value)
+    return rawequal(value, secret) or rawequal(value, secretNumber) or rawequal(value, rawMana)
+end
+function canaccesstable(value) return not rawequal(value, inaccessible) end
+local powerType, maxMana = Enum.PowerType.Mana, 100
+function UnitPowerType(unit) return unit == "player" and powerType or Enum.PowerType.Mana end
+function UnitPower(_, power) assert(power == Enum.PowerType.Mana); return rawMana end
+function UnitPowerMax(_, power) assert(power == Enum.PowerType.Mana); return maxMana end
+local cast, queries, costQueries = nil, 0, 0
+function UnitCastingInfo(unit)
+    assert(unit == "player")
+    queries = queries + 1
+    if cast then return "cast", nil, nil, cast.startTime, cast.endTime, nil, cast.id, nil, cast.spell end
+end
+local _, noCostAPI = boot()
+local ordinary = noCostAPI.bars[1].bars[1]
+assert(#ordinary.bars == 0 and ordinary.min == 0 and rawequal(ordinary.value, rawMana))
+assert(fire("UNIT_SPELLCAST_START", "player") == 0 and queries == 0)
+
+local validCosts = { { type = 1, cost = 31 }, { type = 0, cost = 20, minCost = 9, costPerSec = 15 } }
+local costRows = validCosts
+C_Spell = { GetSpellPowerCost = function(spell)
+    assert(spell == 42, "use current cast spell, not cast event payload")
+    costQueries = costQueries + 1
+    return costRows
+end }
+local _, selfCard, partyCard = boot()
+local back, partyMana = selfCard.bars[1].bars[1], partyCard.bars[1].bars[1]
+local front = back.bars[1]
+assert(front.bounds == back and front.level > back.level and not front.mouse)
+assert(back.height == 5 and back.color[1] > front.color[1] and front.color[1] == partyMana.color[1])
+assert(#partyMana.bars == 0 and partyMana.min == 0 and rawequal(partyMana.value, rawMana))
+assert(fire("UNIT_SPELLCAST_START", "party1") == 0)
+local function checkRange(cost, max)
+    assert(back.min == 0 and rawequal(back.max, max))
+    assert(front.min == cost and rawequal(front.max, cost == 0 and max or max + cost))
+    assert(rawequal(back.value, rawMana) and rawequal(front.value, rawMana), "forward same raw value twice")
+end
+checkRange(0, 100)
+cast = { startTime = 1000, endTime = 2500, id = "cast-1", spell = 42 }
+combat = true
+assert(fire("UNIT_SPELLCAST_START", "player", cast.id) == 1)
+checkRange(20, 100)
+fire("UNIT_SPELLCAST_SUCCEEDED", "player", "unrelated-instant", 43)
+checkRange(20, 100)
+fire("UNIT_SPELLCAST_FAILED", "player", secret)
+checkRange(20, 100)
+rawMana = opaque()
+fire("UNIT_POWER_UPDATE", "player", "MANA")
+checkRange(20, 100)
+maxMana = 120
+fire("UNIT_MAXPOWER", "player", "MANA")
+checkRange(20, 120)
+fire("UNIT_SPELLCAST_DELAYED", "player", cast.id)
+checkRange(20, 120)
+for _, event in ipairs({ "UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_FAILED", "UNIT_SPELLCAST_FAILED_QUIET",
+    "UNIT_SPELLCAST_INTERRUPTED", "UNIT_SPELLCAST_SUCCEEDED" }) do
+    fire(event, "player", cast.id, cast.spell)
+    checkRange(0, 120) -- Even if the synchronous terminal event beats the native cast update.
+    fire("UNIT_POWER_UPDATE", "player", "MANA")
+    checkRange(0, 120)
+    cast.id = event -- New cast of the same spell.
+    fire("UNIT_SPELLCAST_START", "player", cast.id)
+    checkRange(20, 120)
+end
+
+for _, rows in ipairs({ false, {}, { { type = 1, cost = 31 } }, { { type = 0, cost = 0 } },
+    { { type = 0, cost = -1 } }, { { type = 0, cost = math.huge } }, { { type = 0, cost = 0 / 0 } },
+    secret, inaccessible, { secret }, { inaccessible }, { { type = secret, cost = 20 } },
+    { { type = 0, cost = secretNumber } }, { { type = 0, costPerSec = 20 } } }) do
+    costRows = rows or nil
+    fire("UNIT_POWER_UPDATE", "player", "MANA")
+    checkRange(0, 120)
+end
+costRows = validCosts
+local before = costQueries
+for _, max in ipairs({ secret, secretNumber, 0, math.huge }) do
+    maxMana = max
+    fire("UNIT_MAXPOWER", "player", "MANA")
+    checkRange(0, max)
+end
+maxMana = 120
+for _, field in ipairs({ "startTime", "endTime", "spell", "id" }) do
+    local public = cast[field]
+    cast[field] = secret
+    fire("UNIT_POWER_UPDATE", "player", "MANA")
+    checkRange(0, 120)
+    cast[field] = public
+end
+assert(costQueries == before, "do not query cost with unusable cast data or max mana")
+fire("PLAYER_REGEN_DISABLED")
+checkRange(20, 120)
+powerType = 1
+fire("UNIT_DISPLAYPOWER", "player")
+assert(not back:IsShown())
+powerType = secret
+fire("UNIT_DISPLAYPOWER", "player")
+assert(not back:IsShown())
+powerType = Enum.PowerType.Mana
+fire("UNIT_DISPLAYPOWER", "player")
+assert(back:IsShown())
+checkRange(20, 120)
+selfCard:Hide()
+assert(back.value == 0 and front.value == 0)
+before = queries
+fire("UNIT_SPELLCAST_START", "player", cast.id)
+fire("UNIT_POWER_UPDATE", "player", "MANA")
+assert(queries == before)
+selfCard:Show()
+checkRange(20, 120)
+cast.endTime = cast.startTime
+fire("UNIT_SPELLCAST_START", "player", cast.id)
+checkRange(0, 120)
+cast = nil
+assert(fire("UNIT_SPELLCAST_CHANNEL_START", "player") == 0)
+rawMana = 48 -- A gain changes live fill, not prediction.
+fire("UNIT_POWER_UPDATE", "player", "MANA")
+checkRange(0, 120)
+print("mana-prediction: passed (self-only ranges, event lifecycle, restricted values and combat refresh)")

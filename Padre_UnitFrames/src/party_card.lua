@@ -10,6 +10,9 @@ local predictionEvents = { UNIT_HEAL_PREDICTION = true, UNIT_ABSORB_AMOUNT_CHANG
     UNIT_HEAL_ABSORB_AMOUNT_CHANGED = true }
 local healthEvents = { UNIT_HEALTH = true, UNIT_MAXHEALTH = true, UNIT_CONNECTION = true, UNIT_FLAGS = true,
     GROUP_ROSTER_UPDATE = true, PLAYER_ENTERING_WORLD = true }
+local playerCastEnds = { UNIT_SPELLCAST_START = false, UNIT_SPELLCAST_DELAYED = false,
+    UNIT_SPELLCAST_STOP = true, UNIT_SPELLCAST_FAILED = true, UNIT_SPELLCAST_FAILED_QUIET = true,
+    UNIT_SPELLCAST_INTERRUPTED = true, UNIT_SPELLCAST_SUCCEEDED = true }
 local cross, movers, grid, editing, dragging, playerRule
 local rightUsesDefault, hiddenPartyFrame
 local cards = {}
@@ -93,6 +96,58 @@ local function makeBar(parent)
     return bar, track
 end
 
+local function isPublic(value, kind)
+    return not (issecretvalue and issecretvalue(value)) and type(value) == kind
+        and (kind ~= "table" or not canaccesstable or canaccesstable(value))
+end
+
+local function attachManaPrediction(mana, manaType)
+    if not (issecretvalue and UnitCastingInfo and C_Spell and C_Spell.GetSpellPowerCost) then return end
+
+    local foreground = CreateFrame("StatusBar", nil, mana)
+    foreground:SetAllPoints(mana)
+    foreground:EnableMouse(false)
+    foreground:SetStatusBarTexture(white)
+    foreground:SetStatusBarColor(0.25, 0.50, 0.95)
+    mana:SetStatusBarColor(0.65, 0.84, 1)
+
+    local finishedCast
+    local function predictedRange(maxMana, endedCast)
+        local _, _, _, startTime, endTime, _, castID, _, spellID = UnitCastingInfo("player")
+        if issecretvalue(castID) then return end
+        if castID ~= finishedCast then finishedCast = nil end
+        -- A terminal event can arrive before the query drops that cast; an instant has a different ID.
+        if castID and not issecretvalue(endedCast) and castID == endedCast then finishedCast = castID end
+        if finishedCast or not (isPublic(startTime, "number") and startTime >= 0
+            and isPublic(endTime, "number") and endTime > startTime and endTime < math.huge
+            and isPublic(spellID, "number") and spellID > 0 and spellID < math.huge
+            and isPublic(maxMana, "number") and maxMana > 0 and maxMana < math.huge) then return end
+
+        local costs = C_Spell.GetSpellPowerCost(spellID)
+        if not isPublic(costs, "table") then return end
+        for _, row in ipairs(costs) do
+            if not (isPublic(row, "table") and isPublic(row.type, "number")) then return end
+            if row.type == manaType then
+                local cost = row.cost
+                if not (isPublic(cost, "number") and cost > 0 and cost < math.huge) then return end
+                local upper = maxMana + cost
+                if upper > cost and upper < math.huge then return cost, upper end
+                return
+            end
+        end
+    end
+
+    return function(maxMana, currentMana, endedCast)
+        local cost, upper = predictedRange(maxMana, endedCast)
+        -- Native clamping draws current minus cost without inspecting possibly secret current mana.
+        foreground:SetMinMaxValues(cost or 0, upper or maxMana)
+        foreground:SetValue(currentMana)
+    end, function()
+        mana:SetValue(0)
+        foreground:SetValue(0)
+    end
+end
+
 local function makeTargetCue(parent, card)
     local cue = CreateFrame("Frame", nil, parent)
     cue:SetAllPoints(card)
@@ -159,6 +214,18 @@ local function makeCard(parent, unit)
     mana:SetStatusBarColor(0.25, 0.50, 0.95)
     manaTrack:SetColorTexture(0.16, 0.19, 0.25, 1)
     local manaType = Enum.PowerType.Mana
+    local refreshManaPrediction, clearManaPrediction
+    if unit == "player" then refreshManaPrediction, clearManaPrediction = attachManaPrediction(mana, manaType) end
+    local function updateMana(endedCast)
+        local powerType = UnitPowerType(unit)
+        local usesMana = isPublic(powerType, "number") and powerType == manaType
+        mana:SetShown(usesMana)
+        if not usesMana then return end
+        local maxMana, currentMana = UnitPowerMax(unit, manaType), UnitPower(unit, manaType)
+        mana:SetMinMaxValues(0, maxMana)
+        mana:SetValue(currentMana)
+        if refreshManaPrediction and card:IsVisible() then refreshManaPrediction(maxMana, currentMana, endedCast) end
+    end
 
     local name = makeLabel(health, "GameFontHighlight")
     name:SetPoint("LEFT", health, "LEFT", 3, 2)
@@ -211,6 +278,7 @@ local function makeCard(parent, unit)
     card:SetScript("OnLeave", hideTooltip)
     card:SetScript("OnHide", function()
         if refreshPrediction then refreshPrediction() end
+        if clearManaPrediction then clearManaPrediction() end
         hideTooltip()
         refreshPlaceholders()
         ns.refreshPartyReplacement()
@@ -220,6 +288,7 @@ local function makeCard(parent, unit)
         if not card:IsShown() then return end
         if not UnitExists(unit) then
             if refreshPrediction then refreshPrediction() end
+            if clearManaPrediction then clearManaPrediction() end
             return
         end
         -- Forward potentially secret values to native display methods without inspecting them.
@@ -233,12 +302,7 @@ local function makeCard(parent, unit)
         local unitName = UnitName(unit)
         name:SetText(unitName)
         card:UpdateHealthColor()
-        local usesMana = UnitPowerType(unit) == manaType
-        mana:SetShown(usesMana)
-        if usesMana then
-            mana:SetMinMaxValues(0, UnitPowerMax(unit, manaType))
-            mana:SetValue(UnitPower(unit, manaType))
-        end
+        updateMana()
         local status = not UnitIsConnected(unit) and "Off" or UnitIsDeadOrGhost(unit) and "KO" or ""
         state:SetText(status)
         local isTarget = false
@@ -255,12 +319,18 @@ local function makeCard(parent, unit)
         ns.refreshPartyReplacement()
     end)
     local events = CreateFrame("Frame")
-    events:SetScript("OnEvent", function(_, event)
+    events:SetScript("OnEvent", function(_, event, _unit, castGUID)
+        local castEnds = playerCastEnds[event]
+        if castEnds ~= nil then
+            if card:IsVisible() and UnitExists(unit) then updateMana(castEnds and castGUID) end
+            return
+        end
         if event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ENTERING_WORLD" then
             refreshAuras(event)
             if GameTooltip:IsOwned(card) then updateTooltip() end
         elseif event == "SPELLS_CHANGED" or event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
             refreshAuras(event)
+            if refreshManaPrediction and card:IsVisible() and UnitExists(unit) then updateMana() end
             return
         end
         updateCard(event)
@@ -275,6 +345,9 @@ local function makeCard(parent, unit)
     end
     if refreshPrediction then
         for event in pairs(predictionEvents) do events:RegisterUnitEvent(event, unit) end
+    end
+    if refreshManaPrediction then
+        for event in pairs(playerCastEnds) do events:RegisterUnitEvent(event, unit) end
     end
     return card
 end
