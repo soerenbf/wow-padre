@@ -1,9 +1,10 @@
 ## Interface: 16001, 16002, 16003, 16100, 16101, 16200
 ## Title: Padre Unit Frames (Proof)
-## Notes: Optional solo and party cross preview for WoW: Forever. /padreuf all|mine|off|seats
+## Notes: Solo and party unit frames with a two-cross layout editor. /padreuf all|mine|off|seats
 ## Dependencies: Padre, Blizzard_AuraContainer
 ## SavedVariables: PadreUnitFramesSettings
 
+src/preferences.lua
 src/auras.lua
 src/settings.lua
 src/diagnostics/seats.lua

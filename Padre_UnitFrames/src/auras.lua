@@ -2,8 +2,9 @@ local _, ns = ...
 local auras = {}
 ns.auras = auras
 
-local filters = { all = "HARMFUL|DISPELLABLE", mine = "HARMFUL|RAID" }
-local mode, containers = "all", {}
+local preferences, DebuffMode = ns.preferences, ns.DebuffMode
+local filters = { [DebuffMode.ALL] = "HARMFUL|DISPELLABLE", [DebuffMode.MINE] = "HARMFUL|RAID" }
+local containers = {}
 PadreUnitFramesAuras = auras
 
 local function makeDebuffButton(button)
@@ -17,28 +18,16 @@ local function makeDebuffButton(button)
     button:AddDispelTypeTexture(border, { style = Enum.CustomAuraButtonDispelTypeTextureStyle.BorderWithIcon })
 end
 
-function auras.getMode() return mode end
+function auras.getMode() return preferences.debuffMode end
 
 function auras.setMode(value)
-    if value ~= "all" and value ~= "mine" and value ~= "off" then return end
-    mode = value
-    if type(PadreUnitFramesSettings) ~= "table" then PadreUnitFramesSettings = {} end
-    PadreUnitFramesSettings.debuffMode = mode
-    if auras.onModeChanged then auras.onModeChanged() end
+    if not ns.setPreference("debuffMode", value) then return end
     for _, container in ipairs(containers) do
-        if filters[mode] then container:SetAuraGroupFilterString("debuffs", filters[mode]) end
-        container:SetEnabled(mode ~= "off")
+        if filters[value] then container:SetAuraGroupFilterString("debuffs", filters[value]) end
+        container:SetEnabled(value ~= DebuffMode.OFF)
     end
+    if ns.refreshSettings then ns.refreshSettings() end
 end
-
-local loader = CreateFrame("Frame")
-loader:RegisterEvent("ADDON_LOADED")
-loader:SetScript("OnEvent", function(self, _, addon)
-    if addon ~= "Padre_UnitFrames" then return end
-    self:UnregisterEvent("ADDON_LOADED")
-    local saved = type(PadreUnitFramesSettings) == "table" and PadreUnitFramesSettings.debuffMode
-    auras.setMode(filters[saved] and saved or saved == "off" and "off" or "all")
-end)
 
 function auras.attach(card, unit)
     local container = CreateFrame("AuraContainer", nil, card, "CustomAuraContainerTemplate")
@@ -46,10 +35,11 @@ function auras.attach(card, unit)
     container:SetUnit(unit)
     container:SetEditModePreviewEnabled(false)
     -- shortcut: cap the proof at one row so debuffs fit between cards; revisit if more icons are needed.
-    container:AddAuraGroup("debuffs", filters[mode] or filters.all, {
+    local mode = preferences.debuffMode
+    container:AddAuraGroup("debuffs", filters[mode] or filters[DebuffMode.ALL], {
         maxFrameCount = 7, initializeFrame = makeDebuffButton, layout = { elementSpacing = 3 },
     })
-    container:SetEnabled(mode ~= "off")
+    container:SetEnabled(mode ~= DebuffMode.OFF)
     containers[#containers + 1] = container
     return container
 end

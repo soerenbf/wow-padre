@@ -1014,12 +1014,13 @@ function companion.cancelMove()
     editing = false
     companion.onMoveChanged(false)
 end
+local visibilityChanges = 0
+function companion.refreshVisibility() visibilityChanges = visibilityChanges + 1 end
 PadreUnitFramesSettings = nil
+assert(loadfile("Padre_UnitFrames/src/preferences.lua"))("Padre_UnitFrames", companion)
 assert(loadfile("Padre_UnitFrames/src/auras.lua"))("Padre_UnitFrames", companion)
 assert(loadfile("Padre_UnitFrames/src/settings.lua"))("Padre_UnitFrames", companion)
-for _, frame in ipairs(allFrames) do
-    if frame.events and frame.events.ADDON_LOADED then frame.scripts.OnEvent(frame, "ADDON_LOADED", "Padre_UnitFrames") end
-end
+companion.loadPreferences()
 local uiNamespace = { bindings = { faces = { "PAD1", "PAD2", "PAD3", "PAD4" } } }
 assert(loadfile("Padre/src/config/settings.lua"))("Padre", uiNamespace)
 assert(loadfile("Padre/src/config/ui.lua"))("Padre", uiNamespace)
@@ -1033,8 +1034,8 @@ local bindingSettings = PadreSettings
 local applied
 uiNamespace.configUI.showSettings(function(settings) applied = settings; return true end)
 local tabWindow = frames.PadreSettingsWindow
-local dropdown = frames.PadreUnitFramesDebuffDropdown
-local tabs, tabSave, close, move = {}, nil, nil, nil
+local dropdown, empty = frames.PadreUnitFramesDebuffDropdown, frames.PadreUnitFramesEmptySeatsDropdown
+local tabs, tabSave, close, move, solo = {}, nil, nil, nil, nil
 local tip = {}
 GameTooltip = tip
 function tip:SetOwner(owner) self.owner = owner end
@@ -1055,8 +1056,9 @@ for _, frame in ipairs(allFrames) do
     if frame.parent and frame.parent.parent == tabWindow and frame.text == "Save" then tabSave = frame end
     if frame.parent and frame.parent.parent == tabWindow and frame.text == "Close" then close = frame end
     if frame.parent and frame.parent.parent == tabWindow and frame.text == "Move" then move = frame end
+    if frame.parent == dropdown.parent and frame.template == "UICheckButtonTemplate" then solo = frame end
 end
-assert(tabs.Bindings and tabs["Unit Frames"] and tabSave and close and move)
+assert(tabs.Bindings and tabs["Unit Frames"] and tabSave and close and move and solo)
 local helpDraft, harmDraft = tabWindow.boxes.PAD1.base, tabWindow.harmBoxes.PAD1.base
 local focus = not tabWindow.focusEnabled:GetChecked()
 helpDraft:SetText("139")
@@ -1098,6 +1100,21 @@ assert(PadreUnitFramesSettings.debuffMode == "off" and dropdown.text == "None")
 companion.auras.setMode("all")
 assert(dropdown.text == "All dispellable", "shortcut changes must refresh the selector")
 options[3].func()
+assert(solo:GetChecked() == false and empty.text == "Show")
+solo:SetChecked(true)
+solo.scripts.OnClick(solo)
+assert(PadreUnitFramesSettings.showWhenSolo == true)
+solo:SetChecked(false)
+solo.scripts.OnClick(solo)
+assert(PadreUnitFramesSettings.showWhenSolo == false)
+options = {}
+empty.initialize()
+assert(#options == 2 and options[1].text == "Show" and options[1].checked and options[2].text == "Hide" and not options[2].checked)
+options[2].func()
+assert(PadreUnitFramesSettings.emptySeats == "hide" and empty.text == "Hide" and visibilityChanges == 3)
+options = {}
+empty.initialize()
+assert(not options[1].checked and options[2].checked)
 local function checkWindowCancels(hideWindow)
     move.scripts.OnClick()
     assert(move.text == "Lock")
@@ -1135,6 +1152,7 @@ PadreUnitFramesSettings.position = savedPosition
 tabSave.scripts.OnClick()
 assert(applied and PadreSettings == applied and PadreSettings.PAD1.base == 139 and not tabWindow.shown)
 assert(PadreUnitFramesSettings.debuffMode == "off" and companion.auras.getMode() == "off", "binding save must not overwrite companion settings")
-assert(PadreUnitFramesSettings.position == savedPosition)
+assert(PadreUnitFramesSettings.position == savedPosition and PadreUnitFramesSettings.showWhenSolo == false
+    and PadreUnitFramesSettings.emptySeats == "hide")
 
 print("controller-proof: passed (routing, raid, bindings and companion selector)")

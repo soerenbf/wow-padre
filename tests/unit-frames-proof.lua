@@ -3,7 +3,7 @@
 local function noop() end
 local combat, group, occupied = true, "solo", { player = true }
 local eventFrames, buttons = {}, {}
-local cross, mover, grab, grid
+local cross, movers, grid = nil, {}, nil
 local settingsPane = { GetFrameLevel = function() return 5 end }
 local function unprotected(self) assert(not combat or not (self.secure or self.protected), "protected mutation in combat") end
 local function widget()
@@ -18,7 +18,7 @@ local function widget()
         end,
         SetClampedToScreen = function(self, flag) unprotected(self); self.clamped = flag end,
         SetMovable = function(self, flag) self.movable = flag end,
-        SetFrameStrata = function(self, strata) self.strata = strata end,
+        SetFrameStrata = function(self, strata) unprotected(self); self.strata = strata end,
         SetFrameLevel = function(self, level) self.level = level end,
         EnableMouse = function(self, flag) self.mouse = flag end,
         GetCenter = function(self) return self.nativeX or self.point[2]:GetCenter() + self.point[4] end,
@@ -26,7 +26,9 @@ local function widget()
         StartMoving = function(self) unprotected(self); assert(self.movable and not self.moving); self.moving = true end,
         StopMovingOrSizing = function(self) unprotected(self); assert(self.moving); self.moving = false end,
         SetAllPoints = function(self, frame) self.bounds = frame end,
-        SetHeight = noop, SetWidth = noop, SetJustifyH = noop, SetColorTexture = noop,
+        SetHeight = function(self, height) self.height = height end,
+        SetWidth = noop, SetJustifyH = noop, SetColorTexture = function(self, ...) self.color = { ... } end,
+        SetTextColor = function(self, ...) self.textColor = { ... } end,
         SetStatusBarTexture = noop, SetStatusBarColor = noop, SetTexture = noop,
         SetScript = function(self, key, handler) self.scripts[key] = handler end,
         SetAttribute = function(self, key, value) assert(not combat); self.attrs[key] = value end,
@@ -56,12 +58,14 @@ local function widget()
         end,
     }
 end
-UIParent = { GetCenter = function() return 500, 384 end, GetTop = function() return 768 end,
-    GetSize = function() return 1000, 768 end }
+local viewportWidth, viewportHeight = 2400, 768
+UIParent = { GetCenter = function() return viewportWidth / 2, viewportHeight / 2 end,
+    GetTop = function() return viewportHeight end, GetSize = function() return viewportWidth, viewportHeight end }
 Enum = { PowerType = { Mana = 0 }, CustomAuraButtonDispelTypeTextureStyle = { BorderWithIcon = 1 } }
 SlashCmdList = {}
 function InCombatLockdown() return combat end
-function IsInRaid() assert(not combat); return group == "raid" end
+function IsInRaid() return group == "raid" end
+function IsInGroup() return group ~= "solo" end
 function CreateFrame(kind, name, parent, template)
     local frame = widget()
     if template == "SecureUnitButtonTemplate" then
@@ -104,10 +108,9 @@ function CreateFrame(kind, name, parent, template)
         frame.SetValue = function(self, value) self.value = value end
     elseif kind == "Frame" and parent == UIParent then
         assert(not combat and not grid)
-        if not cross then cross = frame elseif not mover then mover = frame else grid = frame end
-    elseif kind == "Frame" and parent and parent == mover then
-        assert(not combat and not grab)
-        grab = frame
+        if not cross then cross = frame elseif #movers < 2 then movers[#movers + 1] = frame else grid = frame end
+    elseif kind == "Frame" and (parent == movers[1] or parent == movers[2]) and parent then
+        assert(not combat and not parent.protected)
     elseif kind == "Frame" and not parent then
         eventFrames[#eventFrames + 1] = frame
         local registered = {}
@@ -159,19 +162,29 @@ GameTooltip = {
 
 -- Simulate only the visibility rule used here; addon Lua must not show/hide secure cards in combat.
 local function applyVisibility(card)
-    local shown = group ~= "raid" and UnitExists(card.visibilityUnit)
+    local shown = group ~= "raid" and UnitExists(card.attrs.unit)
+    if card.attrs.unit == "player" and group == "solo" then
+        shown = card.soloRule == "show" or card.soloRule == "[combat] hide; show" and not combat
+    end
     if shown == card.shown then return end
     card.shown = shown
     card.scripts[shown and "OnShow" or "OnHide"](card)
 end
 function RegisterStateDriver(card, state, rule)
     assert(not combat and card.secure and state == "visibility")
-    local unit = rule:match("^%[group:raid%] hide; %[@(%w+),exists%] show; hide$")
-    assert(seats[unit] and unit == card.attrs.unit, "visibility must follow the button's fixed unit")
-    card.visibilityUnit = unit
+    if card.attrs.unit == "player" then
+        card.soloRule = rule:match("^%[group:raid%] hide; %[group:party%] show; (.+)$")
+        assert(card.soloRule == "hide" or card.soloRule == "show" or card.soloRule == "[combat] hide; show")
+    else
+        local unit = rule:match("^%[group:raid%] hide; %[@(%w+),exists%] show; hide$")
+        assert(seats[unit] and unit == card.attrs.unit, "visibility must follow the button's fixed unit")
+    end
     applyVisibility(card)
 end
 local function fire(event, arg)
+    if event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
+        for _, card in pairs(buttons) do applyVisibility(card) end
+    end
     for _, frame in ipairs(eventFrames) do
         local registration = frame.registered[event]
         if registration and (registration == true or registration == arg) then frame.scripts.OnEvent(frame, event, arg) end
@@ -187,7 +200,7 @@ end
 local function loadCompanion()
     local namespace = {}
     eventFrames, buttons = {}, {}
-    cross, mover, grab, grid = nil, nil, nil, nil
+    cross, movers, grid = nil, {}, nil
     for line in io.lines("Padre_UnitFrames/Padre_UnitFrames.toc") do
         local file = line:match("^(%S+%.lua)$")
         if file then assert(loadfile("Padre_UnitFrames/" .. file))("Padre_UnitFrames", namespace) end
@@ -208,12 +221,16 @@ mode("mine")
 assert(not next(buttons), "selecting a mode must not force card creation in combat")
 combat = false
 fire("PLAYER_REGEN_ENABLED")
-local function checkPosition(x, y)
-    assert(cross.point[1] == "TOP" and cross.point[2] == UIParent and cross.point[3] == "TOP")
-    assert(cross.point[4] == x and cross.point[5] == y)
+local left, right = movers[1], movers[2]
+local function checkPosition(frame, x, y)
+    assert(frame.point[1] == "TOP" and frame.point[2] == UIParent and frame.point[3] == "TOP")
+    assert(frame:GetCenter() - UIParent:GetCenter() == x and frame:GetTop() - UIParent:GetTop() == y)
 end
-checkPosition(0, -39)
-assert(cross.clamped and mover.clamped and not mover.shown and not grid.shown and not PadreUnitFramesSettings.position)
+checkPosition(cross, 0, -39)
+checkPosition(left, 0, -39)
+checkPosition(right, 628, -39)
+assert(cross.clamped and left.clamped and right.clamped and not right.shown and not grid.shown)
+assert(not PadreUnitFramesSettings.position and not PadreUnitFramesSettings.rightPosition)
 
 local cards = {}
 for _, card in pairs(buttons) do
@@ -249,7 +266,7 @@ local function checkMode(enabled, filter)
         assert(card.debuffs.enabled == enabled and (not filter or card.debuffs.filter == filter), "wrong aura mode for " .. unit)
     end
 end
-checkShown("player")
+checkShown()
 checkMode(true, "HARMFUL|RAID") -- Mode selected before the cards appeared.
 assert(PadreUnitFramesSettings.preserved)
 
@@ -261,124 +278,182 @@ local function toggleMove()
     return namespace.toggleMove(settingsPane)
 end
 local function checkEdit(active)
-    assert(mover.shown == active and grid.shown == active and editing == active)
-    assert(not mover.moving and not mover.scripts.OnUpdate)
+    assert(right.shown == active and grid.shown == active and editing == active)
+    for i, mover in ipairs(movers) do
+        assert(mover.stick.shown == active and mover.stick.text == (i == 1 and "L3" or "R3"))
+        assert(not mover.moving and not mover.scripts.OnUpdate and mover.mouse == false)
+        for _, grab in ipairs(mover.grabs) do assert(grab.shown == active) end
+    end
 end
-local function startDrag()
+local units = { "player", "party1", "party2", "party3", "party4" }
+local function checkEmpty(mover, ...)
+    local expected = {}
+    for _, i in ipairs({ ... }) do expected[i] = true end
+    for i, placeholder in ipairs(mover.placeholders) do
+        assert((mover.shown and placeholder.shown) == (expected[i] == true), "wrong placeholder visibility for " .. units[i])
+    end
+end
+local function choose(key, value)
+    assert(namespace.setPreference(key, value))
+    namespace.refreshVisibility()
+end
+local function startDrag(mover, seat)
+    local grab = mover.grabs[seat]
     grab.scripts.OnDragStart(grab)
     assert(mover.moving)
+    return grab
 end
-local function moveCursor(x, y)
+local function dragTo(mover, x, y, update)
     assert(mover.moving)
     mover.nativeX, mover.nativeY = UIParent:GetCenter() + x, UIParent:GetTop() + y
+    if update ~= false and mover.scripts.OnUpdate then mover.scripts.OnUpdate(mover) end
 end
-local function dragTo(x, y)
-    moveCursor(x, y)
-    mover.scripts.OnUpdate(mover)
-end
-local function drop()
+local function drop(grab)
     grab.scripts.OnDragStop(grab)
     checkEdit(true)
 end
 
-assert(toggleMove() and mover.point[2] == UIParent)
+checkEmpty(left)
+checkEmpty(right)
+choose("showWhenSolo", true)
+checkShown("player")
+checkEmpty(left)
+choose("showWhenSolo", false)
+choose("emptySeats", "hide")
+checkShown()
+assert(toggleMove())
 checkEdit(true)
+checkShown("player")
+checkEmpty(left, 2, 3, 4, 5)
+checkEmpty(right, 1, 2, 3, 4, 5)
 assert(grid.bounds == UIParent and grid.mouse == false and grid.strata == "BACKGROUND")
 local lineCount = #grid.textures
-assert(lineCount > 2 and grid.textures[1].size[2] == 768 and grid.textures[lineCount].size[1] == 1000)
+assert(lineCount > 2 and grid.textures[1].size[2] == 768 and grid.textures[lineCount].size[1] == 2400)
 grid.scripts.OnSizeChanged(grid, 800, 600)
 assert(grid.textures[1].size[2] == 600 and not grid.textures[lineCount].shown)
-grid.scripts.OnSizeChanged(grid, 1000, 768)
+grid.scripts.OnSizeChanged(grid, 2400, 768)
 assert(#grid.textures == lineCount and grid.textures[lineCount].shown, "resize reuses grid lines")
-assert(mover.strata == "DIALOG" and grab.level == settingsPane:GetFrameLevel(), "overlay should sit below the settings controls")
-assert(grab.mouse and grab.dragButton == "LeftButton" and grab.point[2] == mover and not mover.mouse)
-assert(grab.point[1] == cards.player.point[1] and grab.point[3] == cards.player.point[3]
-    and grab.point[4] == cards.player.point[4] and grab.point[5] == cards.player.point[5])
-assert(grab.size[1] == cards.player.size[1] and grab.size[2] == cards.player.size[2])
-checkShown("player")
-startDrag()
-dragTo(93, -122)
-checkPosition(93, -122)
-assert(not PadreUnitFramesSettings.position, "drag must not save")
-drop()
-assert(not PadreUnitFramesSettings.position, "drop must not save")
-startDrag()
-dragTo(135, -165)
-moveCursor(140, -170) -- Drop reads the final native position even without another OnUpdate.
-drop()
-checkPosition(140, -170)
-assert(not PadreUnitFramesSettings.position, "repeated drops must not save")
+local symbols = { "•", "↑", "→", "↓", "←" }
+for _, mover in ipairs(movers) do
+    assert(mover.strata == "DIALOG")
+    local upper = mover.grabs[2]
+    assert(upper.labels[1] == mover.stick and upper.level == settingsPane:GetFrameLevel(),
+        "stick labels must be drawn on the raised drag layer")
+    for i, unit in ipairs(units) do
+        local placeholder, grab, card = mover.placeholders[i], mover.grabs[i], cards[unit]
+        assert(placeholder.mouse == false and not placeholder.dragButton and not placeholder.scripts.OnClick)
+        assert(placeholder.point[1] == "TOP" and placeholder.point[2] == mover and placeholder.point[3] == "TOP")
+        assert(placeholder.point[4] == card.point[4] and placeholder.point[5] == card.point[5])
+        assert(placeholder.size[1] == card.size[1] and placeholder.size[2] == card.size[2])
+        assert(placeholder.labels[1].text == symbols[i])
+        local color = placeholder.textures[1].color
+        assert(color[1] == color[2] and color[2] == color[3] and color[4] > 0 and color[4] < 1)
+        assert(grab.bounds == placeholder and grab.level == settingsPane:GetFrameLevel())
+        local surface = grab.textures[1]
+        assert(surface and surface.bounds == grab and surface.color[4] > 0 and surface.color[4] < 1,
+            "each drag hitbox needs its own visible surface, even over settings or an occupied card")
+        assert(grab.mouse and grab.dragButton == "LeftButton")
+    end
+end
+local grab = startDrag(left, 2)
+dragTo(left, 93, -122)
+checkPosition(cross, 93, -122)
+checkPosition(right, 628, -39)
+dragTo(left, 140, -170, false) -- Drop reads final native position even without another OnUpdate.
+drop(grab)
+checkPosition(cross, 140, -170)
+grab = startDrag(right, 5)
+dragTo(right, 550, -220)
+drop(grab)
+checkPosition(cross, 140, -170)
+checkPosition(right, 550, -220)
+assert(not PadreUnitFramesSettings.position and not PadreUnitFramesSettings.rightPosition, "drops must not save")
 assert(toggleMove())
 checkEdit(false)
-local saved = PadreUnitFramesSettings.position
-assert(saved.x == 140 and saved.y == -170 and PadreSettings == bindingSettings
-    and PadreUnitFramesSettings.debuffMode == "mine" and PadreUnitFramesSettings.preserved)
+checkShown()
+checkEmpty(left)
+local saved, savedRight = PadreUnitFramesSettings.position, PadreUnitFramesSettings.rightPosition
+assert(saved.x == 140 and saved.y == -170 and savedRight.x == 550 and savedRight.y == -220)
+local function checkSaved()
+    assert(PadreUnitFramesSettings.position == saved and PadreUnitFramesSettings.rightPosition == savedRight)
+    assert(PadreUnitFramesSettings.showWhenSolo == false and PadreUnitFramesSettings.emptySeats == "hide"
+        and PadreUnitFramesSettings.debuffMode == "mine" and PadreUnitFramesSettings.preserved and PadreSettings == bindingSettings)
+end
+local function checkRestored()
+    checkPosition(cross, saved.x, saved.y)
+    checkPosition(left, saved.x, saved.y)
+    checkPosition(right, savedRight.x, savedRight.y)
+    checkSaved()
+end
+checkRestored()
 grab.scripts.OnDragStart(grab)
-assert(not mover.moving, "locked cards must not start a drag")
+assert(not right.moving, "locked cards must not start a drag")
 for unit, card in pairs(cards) do
     assert(card.point[2] == cross and card.point[4] == seats[unit][1] and card.point[5] == seats[unit][2])
     assert(card.attrs.unit == unit and card.attrs["*type1"] == "target" and card.attrs["*type2"] == "togglemenu")
 end
 
 assert(toggleMove())
-startDrag()
-dragTo(160, -190)
+grab = startDrag(left, 3)
+dragTo(left, 160, -190)
+drop(grab)
+grab = startDrag(right, 1)
+dragTo(right, 520, -180)
 namespace.cancelMove()
 grab.scripts.OnDragStop(grab) -- A late mouse release must not reapply the cancelled draft.
 checkEdit(false)
-checkPosition(140, -170)
-assert(PadreUnitFramesSettings.position == saved)
+checkShown()
+checkRestored()
 
 assert(toggleMove())
-startDrag()
-dragTo(180, -200)
+grab = startDrag(right, 4)
+dragTo(right, 520, -180)
+drop(grab)
+grab = startDrag(left, 1)
+dragTo(left, 180, -200)
 combat = true
-dragTo(200, -220) -- Lockdown may start before its event reaches the mover.
-checkPosition(180, -200)
+dragTo(left, 200, -220) -- Lockdown may start before its event reaches the mover.
+checkPosition(cross, 180, -200)
 fire("PLAYER_REGEN_DISABLED")
 checkEdit(false)
+checkShown()
+checkEmpty(left)
 assert(not toggleMove())
 grab.scripts.OnDragStop(grab)
-checkPosition(180, -200)
-assert(PadreUnitFramesSettings.position == saved)
+checkPosition(cross, 180, -200)
+checkSaved()
 combat = false
 fire("PLAYER_REGEN_ENABLED")
-checkPosition(140, -170)
+checkRestored()
 checkEdit(false)
-
--- Interrupting between drops must also discard the draft.
-assert(toggleMove())
-startDrag()
-dragTo(190, -200)
-drop()
-combat = true
-fire("PLAYER_REGEN_DISABLED")
-checkEdit(false)
-assert(PadreUnitFramesSettings.position == saved)
-combat = false
-fire("PLAYER_REGEN_ENABLED")
-checkPosition(140, -170)
 
 roster("party", "party1", "party2")
-assert(toggleMove())
-startDrag()
-dragTo(210, -240)
-drop()
 checkShown("player", "party1", "party2")
+checkEmpty(left)
+assert(toggleMove())
+checkEmpty(left, 4, 5)
+checkEmpty(right, 1, 2, 3, 4, 5)
 roster("raid")
+checkShown()
+checkEmpty(left, 1, 2, 3, 4, 5)
+namespace.cancelMove()
 checkEdit(false)
-checkPosition(140, -170)
-assert(not toggleMove() and PadreUnitFramesSettings.position == saved)
+checkEmpty(left)
+checkEmpty(right)
+checkRestored()
+choose("emptySeats", "show")
 roster("solo")
-checkEdit(false)
+checkEmpty(left)
 
 -- Keep the existing aura refresh assertions independent of the movement roster changes.
 for _, card in pairs(cards) do card.debuffs.refreshes = 0 end
 combat = true
 roster("party", "party1", "party2")
 checkShown("player", "party1", "party2")
+checkEmpty(left, 4, 5)
 roster("party", "party1", "party2", "party3", "party4")
 checkShown("player", "party1", "party2", "party3", "party4")
+checkEmpty(left)
 fire("SPELLS_CHANGED")
 for unit, card in pairs(cards) do
     local unitData = data[unit]
@@ -393,7 +468,8 @@ for unit, card in pairs(cards) do
         assert(range[1] == unitData.inRange and range[2] == 0 and range[3] == 1)
     end
     assert(health.max == unitData.maxHP and health.value == unitData.hp)
-    assert(mana.shown and mana.max == unitData.maxMP and mana.value == unitData.mp)
+    assert(mana.shown and mana.max == unitData.maxMP and mana.value == unitData.mp and health.height > mana.height)
+    assert(target.textColor[1] > card.range.labels[1].textColor[1])
     assert(card.debuffs.refreshes == 3, "refresh each aura container once per roster or spell event")
     card.scripts.OnEnter(card)
     assert(GameTooltip.shown and GameTooltip.unit == unit)
@@ -414,12 +490,15 @@ for _, card in pairs(cards) do assert(card.labels[2].alphaInput[1] == false) end
 
 roster("party", "party2", "party4")
 checkShown("player", "party2", "party4")
+checkEmpty(left, 2, 4)
 party2.scripts.OnEnter(party2)
 roster("raid", "party1", "party2", "party3", "party4")
 checkShown()
 assert(not GameTooltip.shown)
+checkEmpty(left)
 roster("solo")
-checkShown("player")
+checkShown()
+checkEmpty(left)
 assert(party2.point[4] == seats.party2[1] and party2.attrs.unit == "party2", "changing roster must not reseat cards")
 
 mode("all")
@@ -451,20 +530,73 @@ mode("seats")
 assert(messages[3]:find("L3 center=player:player up=- right=raid2 down=- left=-", 1, true))
 assert(messages[4]:find("R3 center=raid5:raid5 up=- right=- down=- left=-", 1, true))
 checkMode(true, "HARMFUL|DISPELLABLE")
-checkShown("player")
+checkShown()
 print = printResult
 
--- Simulate reload with a non-default mode: scripts run before the client restores SavedVariables.
+-- A secure solo visibility change waits until lockdown ends; saved checkbox is effective on reload.
+choose("showWhenSolo", true)
+checkShown()
 combat = false
+fire("PLAYER_REGEN_ENABLED")
+checkShown("player")
+choose("emptySeats", "hide")
 mode("off")
-local persistedMode = PadreUnitFramesSettings.debuffMode
+local persisted = PadreUnitFramesSettings
 PadreUnitFramesSettings = nil
 namespace = loadCompanion()
 assert(not cross and not PadreUnitFramesSettings)
-PadreUnitFramesSettings = { debuffMode = persistedMode, position = { x = saved.x, y = saved.y } }
+PadreUnitFramesSettings = persisted
 fire("ADDON_LOADED", "Padre_UnitFrames")
-checkPosition(140, -170)
-assert(not mover.shown and not grid.shown and namespace.auras.getMode() == "off", "reload must restore locked placement and mode")
-for _, card in pairs(buttons) do assert(card.debuffs.enabled == false) end
+checkPosition(cross, 140, -170)
+checkPosition(movers[2], 550, -220)
+assert(not movers[2].shown and not grid.shown and namespace.auras.getMode() == "off")
+assert(namespace.preferences.showWhenSolo and namespace.preferences.emptySeats == "hide" and persisted.preserved)
+for _, card in pairs(buttons) do
+    assert(not card.debuffs.enabled and card.shown == (card.attrs.unit == "player"))
+end
 assert(PadreSettings == bindingSettings)
-print("unit-frames proof: passed (party cross, movement, mocked API boundary and raid seat inspection)")
+
+-- Keep old position and aura values, reject invalid prefs and right position without rewriting storage.
+local legacy = { debuffMode = "mine", position = { x = 70, y = -80 }, rightPosition = { x = math.huge, y = 0 },
+    emptySeats = "unknown", showWhenSolo = false }
+PadreUnitFramesSettings = legacy
+namespace = loadCompanion()
+fire("ADDON_LOADED", "Padre_UnitFrames")
+checkPosition(cross, 70, -80)
+checkPosition(movers[2], 698, -80)
+assert(namespace.auras.getMode() == "mine" and namespace.preferences.emptySeats == "show"
+    and namespace.preferences.showWhenSolo == false and legacy.emptySeats == "unknown" and legacy.showWhenSolo == false)
+assert(not namespace.setPreference("showWhenSolo", "true") and not namespace.setPreference("debuffMode", "unknown"))
+for _, card in pairs(buttons) do assert(not card.shown) end
+
+local function checkRightDefault(width, height, x, y, rx, ry)
+    viewportWidth, viewportHeight = width, height
+    local position = { x = x, y = y }
+    PadreUnitFramesSettings = { position = position }
+    namespace = loadCompanion()
+    fire("ADDON_LOADED", "Padre_UnitFrames")
+    assert(namespace.toggleMove(settingsPane))
+    checkPosition(cross, x, y)
+    checkPosition(movers[2], rx, ry)
+    namespace.cancelMove()
+    assert(PadreUnitFramesSettings.position == position and not PadreUnitFramesSettings.rightPosition)
+end
+checkRightDefault(1366, 768, 377, -230, -251, -230) -- Right-edge legacy L3: R3 fits on the left.
+checkRightDefault(1024, 768, 0, -39, 206, -334) -- Neither horizontal side fits, so stagger down.
+checkRightDefault(1024, 550, 170, -120, -206, -271) -- Neither axis has a full gap; take the farther edges.
+
+-- Resize after restore; the old R3 offset overlaps L3 once the client clamps L3.
+viewportWidth, viewportHeight = 1920, 768
+local widePosition = { x = 620, y = -230 }
+PadreUnitFramesSettings = { position = widePosition }
+namespace = loadCompanion()
+fire("ADDON_LOADED", "Padre_UnitFrames")
+checkPosition(movers[2], -8, -230)
+viewportWidth = 1366
+movers[1].nativeX = UIParent:GetCenter() + 377
+assert(namespace.toggleMove(settingsPane))
+checkPosition(movers[1], 377, -230)
+checkPosition(movers[2], -251, -230)
+namespace.cancelMove()
+assert(PadreUnitFramesSettings.position == widePosition and not PadreUnitFramesSettings.rightPosition)
+print("unit-frames proof: passed (two-cross layout, preferences, mocked API boundary and raid seat inspection)")

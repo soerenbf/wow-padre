@@ -1,6 +1,23 @@
 local _, ns = ...
-local auras = ns.auras
-local cardWidth, cardHeight, selfTop = 196, 60, -96
+local auras, preferences = ns.auras, ns.preferences
+local cardWidth, cardHeight = 196, 60
+local crossWidth, crossHeight = 612, 279
+-- Vertical gaps leave room for the native debuff row beneath each card.
+local seats = {
+    { "player", 0, -96, "•" }, { "party1", 0, 0, "↑" }, { "party2", 208, -96, "→" },
+    { "party3", 0, -192, "↓" }, { "party4", -208, -96, "←" },
+}
+local cross, movers, grid, editing, dragging, playerRule
+local cards = {}
+local events = CreateFrame("Frame")
+
+local function refreshPlaceholders()
+    if not movers then return end
+    local party = preferences.emptySeats == ns.EmptySeats.SHOW and IsInGroup() and not IsInRaid()
+    for i, placeholder in ipairs(movers[1].placeholders) do
+        placeholder:SetShown((editing or party and i ~= 1 or false) and not cards[i]:IsShown())
+    end
+end
 
 local function makeBar(parent, top, height, r, g, b)
     local bar = CreateFrame("StatusBar", nil, parent)
@@ -28,13 +45,14 @@ local function makeCard(parent, unit, x, y)
 
     local bg = card:CreateTexture(nil, "BACKGROUND")
     bg:SetAllPoints()
-    bg:SetColorTexture(0.08, 0.08, 0.08, 0.95)
-    local name = card:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    name:SetPoint("TOPLEFT", 5, -4)
+    bg:SetColorTexture(0.07, 0.08, 0.10, 0.96)
+    local name = card:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    name:SetPoint("TOPLEFT", 5, -5)
     name:SetWidth(135)
     name:SetJustifyH("LEFT")
     local target = card:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    target:SetPoint("TOPRIGHT", -5, -4)
+    target:SetPoint("TOPRIGHT", -5, -6)
+    target:SetTextColor(1, 0.83, 0.34)
     target:SetText("TARGET")
     local state = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     state:SetPoint("BOTTOMLEFT", 5, 4)
@@ -43,10 +61,11 @@ local function makeCard(parent, unit, x, y)
     range:SetAllPoints()
     local rangeText = range:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     rangeText:SetPoint("BOTTOMRIGHT", -5, 4)
+    rangeText:SetTextColor(0.69, 0.80, 0.94)
     rangeText:SetText("Out of range")
 
-    local health = makeBar(card, -18, 16, 0.20, 0.70, 0.35)
-    local mana = makeBar(card, -37, 6, 0.25, 0.50, 0.95)
+    local health = makeBar(card, -22, 19, 0.20, 0.70, 0.35)
+    local mana = makeBar(card, -44, 3, 0.25, 0.50, 0.95)
     local manaType = Enum.PowerType.Mana
 
     local debuffs = auras.attach(card, unit)
@@ -66,7 +85,10 @@ local function makeCard(parent, unit, x, y)
         updateTooltip()
     end)
     card:SetScript("OnLeave", hideTooltip)
-    card:SetScript("OnHide", hideTooltip)
+    card:SetScript("OnHide", function()
+        hideTooltip()
+        refreshPlaceholders()
+    end)
 
     local function updateCard()
         if not card:IsShown() or not UnitExists(unit) then return end
@@ -90,7 +112,10 @@ local function makeCard(parent, unit, x, y)
         range:SetAlphaFromBoolean(checked, 1, 0)
         rangeText:SetAlphaFromBoolean(inRange, 0, 1)
     end
-    card:SetScript("OnShow", updateCard)
+    card:SetScript("OnShow", function()
+        updateCard()
+        refreshPlaceholders()
+    end)
     local events = CreateFrame("Frame")
     events:SetScript("OnEvent", function(_, event)
         if event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ENTERING_WORLD" then
@@ -109,11 +134,8 @@ local function makeCard(parent, unit, x, y)
         "UNIT_MAXPOWER", "UNIT_DISPLAYPOWER", "UNIT_CONNECTION", "UNIT_FLAGS", "UNIT_IN_RANGE_UPDATE" }) do
         events:RegisterUnitEvent(event, unit)
     end
-    RegisterStateDriver(card, "visibility", "[group:raid] hide; [@" .. unit .. ",exists] show; hide")
+    return card
 end
-
-local cross, mover, grab, grid, dragging
-local events = CreateFrame("Frame")
 
 local function makeGrid()
     local frame = CreateFrame("Frame", nil, UIParent)
@@ -149,19 +171,43 @@ local function makeGrid()
     return frame
 end
 
-local function placeCross(x, y)
-    cross:ClearAllPoints()
-    cross:SetPoint("TOP", UIParent, "TOP", x, y)
+local function place(frame, x, y)
+    frame:ClearAllPoints()
+    frame:SetPoint("TOP", UIParent, "TOP", x, y)
 end
 
-local function restorePosition()
-    local position = type(PadreUnitFramesSettings) == "table" and PadreUnitFramesSettings.position
-    local x, y
-    if type(position) == "table" then x, y = position.x, position.y end
-    if type(x) ~= "number" or type(y) ~= "number" or not (math.abs(x) < math.huge and math.abs(y) < math.huge) then
-        x, y = 0, -39
+local function savedPosition(key)
+    local position = type(PadreUnitFramesSettings) == "table" and PadreUnitFramesSettings[key]
+    if type(position) ~= "table" then return end
+    local x, y = position.x, position.y
+    if type(x) == "number" and type(y) == "number" and math.abs(x) < math.huge and math.abs(y) < math.huge then
+        return x, y
     end
-    placeCross(x, y)
+end
+
+local function defaultRight(x, y)
+    local width, height = UIParent:GetSize()
+    local edge, bottom = math.max(0, (width - crossWidth) / 2), math.min(0, crossHeight - height)
+    -- Compare against L3's visible bounds without changing its saved anchor.
+    x, y = math.max(-edge, math.min(edge, x)), math.max(bottom, math.min(0, y))
+    local step = crossWidth + 16
+    if x + step <= edge then return x + step, y end
+    if x - step >= -edge then return x - step, y end
+
+    step = crossHeight + 16
+    if y - step >= bottom then return edge, y - step end
+    if y + step <= 0 then return edge, y + step end
+    return x > 0 and -edge or edge, y - bottom > -y and bottom or 0
+end
+
+local function restorePositions()
+    local lx, ly = savedPosition("position")
+    if not lx then lx, ly = 0, -39 end
+    local rx, ry = savedPosition("rightPosition")
+    if not rx then rx, ry = defaultRight(lx, ly) end
+    place(cross, lx, ly)
+    place(movers[1], lx, ly)
+    place(movers[2], rx, ry)
 end
 
 local function screenOffsets(frame)
@@ -169,118 +215,187 @@ local function screenOffsets(frame)
     if x and y then return x - UIParent:GetCenter(), y - UIParent:GetTop() end
 end
 
-local function followMover()
-    if InCombatLockdown() or IsInRaid() then return end
+function ns.refreshVisibility()
+    if not movers then return end
+    local solo = preferences.showWhenSolo and "show" or editing and "[combat] hide; show" or "hide"
+    local rule = "[group:raid] hide; [group:party] show; " .. solo
+    if playerRule ~= rule then
+        if InCombatLockdown() then
+            events:RegisterEvent("PLAYER_REGEN_ENABLED")
+        else
+            RegisterStateDriver(cards[1], "visibility", rule)
+            playerRule = rule
+        end
+    end
+    refreshPlaceholders()
+end
+
+local function followLeft(mover)
+    if InCombatLockdown() then return end
     local x, y = screenOffsets(mover)
-    if x then placeCross(x, y) end
-    return x, y
+    if x then place(cross, x, y) end
 end
 
 local function stopDrag()
-    dragging = false
+    local mover = dragging
+    dragging = nil
     mover:StopMovingOrSizing()
     mover:SetScript("OnUpdate", nil)
 end
 
 local function finishMove(save)
     if dragging then stopDrag() end
+    editing = false
     if InCombatLockdown() then
         events:RegisterEvent("PLAYER_REGEN_ENABLED")
-    else
-        local x, y
-        if save then x, y = followMover() end
-        if x then
+    elseif save then
+        local lx, ly = screenOffsets(movers[1])
+        local rx, ry = screenOffsets(movers[2])
+        if lx and rx then
             if type(PadreUnitFramesSettings) ~= "table" then PadreUnitFramesSettings = {} end
-            PadreUnitFramesSettings.position = { x = x, y = y }
+            PadreUnitFramesSettings.position = { x = lx, y = ly }
+            PadreUnitFramesSettings.rightPosition = { x = rx, y = ry }
+            place(cross, lx, ly)
         else
-            restorePosition()
+            restorePositions()
         end
+    else
+        restorePositions()
     end
-    mover:Hide()
+    movers[2]:Hide()
+    for _, mover in ipairs(movers) do
+        mover:SetFrameStrata("MEDIUM")
+        mover.stick:Hide()
+        for _, grab in ipairs(mover.grabs) do grab:Hide() end
+    end
     grid:Hide()
+    ns.refreshVisibility()
     if ns.onMoveChanged then ns.onMoveChanged(false) end
 end
 
 function ns.cancelMove()
-    if mover and mover:IsShown() then finishMove(false) end
+    if editing then finishMove(false) end
 end
 
 function ns.toggleMove(settings)
-    if InCombatLockdown() or not mover or IsInRaid() then
+    if InCombatLockdown() or not movers then
         ns.cancelMove()
         return false
     end
-    if mover:IsShown() then
+    if editing then
         finishMove(true)
     else
-        local x, y = screenOffsets(cross)
-        if not x then return false end
-        mover:ClearAllPoints()
-        mover:SetPoint("TOP", UIParent, "TOP", x, y)
-        -- Let the card be grabbed over the backdrop while keeping Lock and the dropdown above it.
-        grab:SetFrameLevel(settings:GetFrameLevel())
-        mover:Show()
+        if not savedPosition("rightPosition") then
+            local lx, ly = screenOffsets(movers[1])
+            if lx then place(movers[2], defaultRight(lx, ly)) end
+        end
+        editing = true
+        for _, mover in ipairs(movers) do
+            mover:SetFrameStrata("DIALOG")
+            mover.stick:Show()
+            for i, grab in ipairs(mover.grabs) do
+                -- Match the pane level: above the window backdrop, below its child controls (including Lock).
+                grab:SetFrameLevel(settings:GetFrameLevel())
+                mover.placeholders[i]:SetFrameLevel(settings:GetFrameLevel())
+                grab:Show()
+            end
+        end
+        movers[2]:Show()
         grid:Show()
+        ns.refreshVisibility()
         if ns.onMoveChanged then ns.onMoveChanged(true) end
     end
     return true
 end
 
-local function makeCross()
-    cross = CreateFrame("Frame", nil, UIParent)
-    cross:SetSize(612, 279)
-    cross:SetClampedToScreen(true)
-    restorePosition()
-    -- Vertical gaps leave room for the native debuff row beneath each card.
-    makeCard(cross, "player", 0, selfTop)
-    makeCard(cross, "party1", 0, 0)
-    makeCard(cross, "party2", 208, selfTop)
-    makeCard(cross, "party3", 0, -192)
-    makeCard(cross, "party4", -208, selfTop)
-
-    -- Keep native dragging detached so it can stop immediately when combat locks the cross.
-    mover = CreateFrame("Frame", nil, UIParent)
-    mover:SetSize(cross:GetSize())
+local function makeMover(stick, onMove)
+    -- Detached from secure cards, so it can stop and hide edit overlays during lockdown.
+    local mover = CreateFrame("Frame", nil, UIParent)
+    mover:SetSize(crossWidth, crossHeight)
     mover:SetClampedToScreen(true)
     mover:SetMovable(true)
-    mover:SetFrameStrata("DIALOG")
-    mover:Hide()
-    grid = makeGrid()
+    mover:EnableMouse(false)
+    mover.placeholders, mover.grabs = {}, {}
+    for i, seat in ipairs(seats) do
+        local placeholder = CreateFrame("Frame", nil, mover)
+        placeholder:SetSize(cardWidth, cardHeight)
+        placeholder:SetPoint("TOP", mover, "TOP", seat[2], seat[3])
+        placeholder:EnableMouse(false)
+        local bg = placeholder:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints()
+        bg:SetColorTexture(0.35, 0.35, 0.35, 0.47)
+        local symbol = placeholder:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+        symbol:SetPoint("CENTER")
+        symbol:SetText(seat[4])
+        mover.placeholders[i] = placeholder
 
-    grab = CreateFrame("Frame", nil, mover)
-    grab:SetSize(cardWidth, cardHeight)
-    grab:SetPoint("TOP", mover, "TOP", 0, selfTop)
-    grab:EnableMouse(true)
-    local highlight = grab:CreateTexture(nil, "OVERLAY")
-    highlight:SetAllPoints()
-    highlight:SetColorTexture(0.4, 0.65, 1, 0.18)
-    grab:RegisterForDrag("LeftButton")
-    grab:SetScript("OnDragStart", function()
-        if not InCombatLockdown() and not IsInRaid() and mover:IsShown() and not dragging then
-            dragging = true
+        local grab = CreateFrame("Frame", nil, mover)
+        grab:SetAllPoints(placeholder)
+        local surface = grab:CreateTexture(nil, "BACKGROUND")
+        surface:SetAllPoints(grab)
+        surface:SetColorTexture(0.55, 0.55, 0.55, 0.36)
+        grab:EnableMouse(true)
+        grab:Hide()
+        grab:RegisterForDrag("LeftButton")
+        grab:SetScript("OnDragStart", function()
+            if not editing or dragging or InCombatLockdown() then return end
+            dragging = mover
             mover:StartMoving()
-            mover:SetScript("OnUpdate", followMover)
-        end
-    end)
-    grab:SetScript("OnDragStop", function()
-        if not dragging then return end
-        stopDrag()
-        followMover()
-    end)
+            mover:SetScript("OnUpdate", onMove)
+        end)
+        grab:SetScript("OnDragStop", function()
+            if dragging ~= mover then return end
+            stopDrag()
+            if onMove then onMove(mover) end
+        end)
+        mover.grabs[i] = grab
+    end
+    local upper = mover.grabs[2]
+    mover.stick = upper:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    if stick == "L3" then
+        mover.stick:SetPoint("TOPRIGHT", upper, "TOPLEFT", -10, -6)
+    else
+        mover.stick:SetPoint("TOPLEFT", upper, "TOPRIGHT", 10, -6)
+    end
+    mover.stick:SetText(stick)
+    mover.stick:Hide()
+    return mover
+end
+
+local function makeCross()
+    cross = CreateFrame("Frame", nil, UIParent)
+    cross:SetSize(crossWidth, crossHeight)
+    cross:SetClampedToScreen(true)
+    for i, seat in ipairs(seats) do
+        local unit = seat[1]
+        local card = makeCard(cross, unit, seat[2], seat[3])
+        cards[i] = card
+        if i ~= 1 then RegisterStateDriver(card, "visibility", "[group:raid] hide; [@" .. unit .. ",exists] show; hide") end
+    end
+    movers = { makeMover("L3", followLeft), makeMover("R3") }
+    movers[2]:Hide()
+    grid = makeGrid()
+    restorePositions()
+    ns.refreshVisibility()
 end
 
 events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_REGEN_DISABLED")
+events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("GROUP_ROSTER_UPDATE")
 events:SetScript("OnEvent", function(self, event, addon)
     if event == "ADDON_LOADED" then
         if addon ~= "Padre_UnitFrames" then return end
         self:UnregisterEvent("ADDON_LOADED")
+        ns.loadPreferences()
         if InCombatLockdown() then self:RegisterEvent("PLAYER_REGEN_ENABLED") else makeCross() end
     elseif event == "PLAYER_REGEN_ENABLED" then
         self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-        if cross then restorePosition() else makeCross() end
-    elseif mover and mover:IsShown() and (event == "PLAYER_REGEN_DISABLED" or InCombatLockdown() or IsInRaid()) then
-        finishMove(false)
+        if not cross then makeCross(); return end
+        restorePositions()
+        ns.refreshVisibility()
+    else
+        if event == "PLAYER_REGEN_DISABLED" or InCombatLockdown() then ns.cancelMove() end
+        refreshPlaceholders()
     end
 end)

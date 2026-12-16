@@ -1,0 +1,33 @@
+local _, ns = ...
+local DebuffMode = { ALL = "all", MINE = "mine", OFF = "off" }
+local EmptySeats = { SHOW = "show", HIDE = "hide" }
+ns.DebuffMode, ns.EmptySeats = DebuffMode, EmptySeats
+
+local defaults = { debuffMode = DebuffMode.ALL, emptySeats = EmptySeats.SHOW, showWhenSolo = false }
+local preferences = {}
+ns.preferences = preferences
+for key, value in pairs(defaults) do preferences[key] = value end
+
+local function valid(key, value)
+    if key == "debuffMode" then return value == DebuffMode.ALL or value == DebuffMode.MINE or value == DebuffMode.OFF end
+    if key == "emptySeats" then return value == EmptySeats.SHOW or value == EmptySeats.HIDE end
+    if key == "showWhenSolo" then return type(value) == "boolean" end
+    return false
+end
+
+function ns.loadPreferences()
+    local saved = type(PadreUnitFramesSettings) == "table" and PadreUnitFramesSettings or {}
+    for key, default in pairs(defaults) do
+        local value = saved[key]
+        if not valid(key, value) then value = default end
+        preferences[key] = value
+    end
+end
+
+function ns.setPreference(key, value)
+    if not valid(key, value) then return false end
+    if type(PadreUnitFramesSettings) ~= "table" then PadreUnitFramesSettings = {} end
+    PadreUnitFramesSettings[key] = value
+    preferences[key] = value
+    return true
+end
