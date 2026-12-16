@@ -1,12 +1,12 @@
 local _, ns = ...
 local auras, preferences = ns.auras, ns.preferences
 local DebuffMode, EmptySeats, HealthColor = ns.DebuffMode, ns.EmptySeats, ns.HealthColor
-local debuffModes = { DebuffMode.ALL, DebuffMode.MINE, DebuffMode.OFF }
+local debuffModes = { DebuffMode.HARMFUL, DebuffMode.MINE, DebuffMode.OFF }
 local emptySeatModes = { EmptySeats.SHOW, EmptySeats.HIDE }
 local healthColors = { HealthColor.DEFAULT, HealthColor.CLASS }
 local healthColorNames = { [HealthColor.DEFAULT] = "Default", [HealthColor.CLASS] = "Class color" }
 auras.modeNames = {
-    [DebuffMode.ALL] = "All dispellable", [DebuffMode.MINE] = "Only what I can dispel", [DebuffMode.OFF] = "None",
+    [DebuffMode.HARMFUL] = "All harmful", [DebuffMode.MINE] = "Only what I can dispel", [DebuffMode.OFF] = "None",
 }
 local emptySeatNames = { [EmptySeats.SHOW] = "Show", [EmptySeats.HIDE] = "Hide" }
 

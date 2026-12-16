@@ -1,11 +1,11 @@
 local _, ns = ...
-local DebuffMode = { ALL = "all", MINE = "mine", OFF = "off" }
+local DebuffMode = { HARMFUL = "harmful", MINE = "mine", OFF = "off" }
 local EmptySeats = { SHOW = "show", HIDE = "hide" }
 local HealthColor = { DEFAULT = "default", CLASS = "class" }
 ns.DebuffMode, ns.EmptySeats, ns.HealthColor = DebuffMode, EmptySeats, HealthColor
 
 local defaults = {
-    debuffMode = DebuffMode.ALL, emptySeats = EmptySeats.SHOW, showWhenSolo = false, healthColor = HealthColor.DEFAULT,
+    debuffMode = DebuffMode.HARMFUL, emptySeats = EmptySeats.SHOW, showWhenSolo = false, healthColor = HealthColor.DEFAULT,
     cardSize = 80, cardGap = 0,
 }
 local geometryLimits = { cardSize = { 72, 120 }, cardGap = { 0, 24 } }
@@ -15,7 +15,9 @@ ns.preferences = preferences
 for key, value in pairs(defaults) do preferences[key] = value end
 
 local function valid(key, value)
-    if key == "debuffMode" then return value == DebuffMode.ALL or value == DebuffMode.MINE or value == DebuffMode.OFF end
+    if key == "debuffMode" then
+        return value == DebuffMode.HARMFUL or value == DebuffMode.MINE or value == DebuffMode.OFF
+    end
     if key == "emptySeats" then return value == EmptySeats.SHOW or value == EmptySeats.HIDE end
     if key == "healthColor" then return value == HealthColor.DEFAULT or value == HealthColor.CLASS end
     if key == "showWhenSolo" then return type(value) == "boolean" end
@@ -25,6 +27,7 @@ end
 
 function ns.loadPreferences()
     local saved = type(PadreUnitFramesSettings) == "table" and PadreUnitFramesSettings or {}
+    if saved.debuffMode == "all" then saved.debuffMode = DebuffMode.HARMFUL end
     for key, default in pairs(defaults) do
         local value = saved[key]
         if not valid(key, value) then value = default end

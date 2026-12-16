@@ -19,10 +19,10 @@ local function refreshPlaceholders()
     end
 end
 
-local function makeLabel(parent, fontObject)
+local function makeLabel(parent, fontObject, maxSize)
     local label = parent:CreateFontString(nil, "OVERLAY", fontObject)
     local font, size = label:GetFont()
-    label:SetFont(font, size, "OUTLINE")
+    label:SetFont(font, maxSize and math.min(size, maxSize) or size, "OUTLINE")
     return label
 end
 
@@ -101,23 +101,24 @@ local function makeCard(parent, unit)
     local manaType = Enum.PowerType.Mana
 
     local name = makeLabel(health, "GameFontHighlight")
-    name:SetPoint("LEFT", health, "LEFT", 3, 0)
-    name:SetPoint("RIGHT", health, "RIGHT", -3, 0)
+    name:SetPoint("LEFT", health, "LEFT", 3, 4)
+    name:SetPoint("RIGHT", health, "RIGHT", -3, 4)
     name:SetJustifyH("CENTER")
     name:SetWordWrap(false)
     name:SetMaxLines(1)
     local target = makeTargetCue(health, card)
-    local state = makeLabel(health, "GameFontHighlightSmall")
-    state:SetPoint("LEFT", health, "CENTER", 11, 15)
-    state:SetPoint("RIGHT", health, "RIGHT", -1, 15)
+    -- Share the upper-left cue lane so the top-right buffs can wrap around the priority icon.
+    local state = makeLabel(health, "GameFontHighlightSmall", 10)
+    state:SetPoint("LEFT", health, "LEFT", 1, 18)
+    state:SetPoint("RIGHT", health, "CENTER", -10, 18)
     state:SetWordWrap(false)
     state:SetMaxLines(1)
 
     local range = CreateFrame("Frame", nil, health)
     range:SetAllPoints()
-    local rangeText = makeLabel(range, "GameFontHighlightSmall")
-    rangeText:SetPoint("LEFT", range, "LEFT", 1, 15)
-    rangeText:SetPoint("RIGHT", range, "CENTER", -11, 15)
+    local rangeText = makeLabel(range, "GameFontHighlightSmall", 10)
+    rangeText:SetPoint("LEFT", range, "LEFT", 1, 18)
+    rangeText:SetPoint("RIGHT", range, "CENTER", -10, 18)
     rangeText:SetWordWrap(false)
     rangeText:SetMaxLines(1)
     rangeText:SetTextColor(0.69, 0.80, 0.94)
@@ -159,12 +160,13 @@ local function makeCard(parent, unit)
             mana:SetMinMaxValues(0, UnitPowerMax(unit, manaType))
             mana:SetValue(UnitPower(unit, manaType))
         end
-        state:SetText(not UnitIsConnected(unit) and "Offline" or UnitIsDeadOrGhost(unit) and "Dead" or "")
+        local status = not UnitIsConnected(unit) and "Off" or UnitIsDeadOrGhost(unit) and "Dead" or ""
+        state:SetText(status)
         local isTarget = false
         if UnitExists("target") then isTarget = UnitIsUnit(unit, "target") end
         target:SetAlphaFromBoolean(isTarget, 1, 0)
         local inRange, checked = true, false
-        if unit ~= "player" then inRange, checked = UnitInRange(unit) end
+        if unit ~= "player" and status == "" then inRange, checked = UnitInRange(unit) end
         range:SetAlphaFromBoolean(checked, 1, 0)
         rangeText:SetAlphaFromBoolean(inRange, 0, 1)
     end

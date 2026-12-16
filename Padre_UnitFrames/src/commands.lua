@@ -7,10 +7,10 @@ SlashCmdList.PADREUNITFRAMES = function(message)
     local mode = message:match("^%s*(%a+)%s*$")
     mode = mode and mode:lower()
     if mode == "seats" then return seats.inspect() end
-    if not modeNames[mode] then
-        print("Padre Unit Frames: /padreuf all|mine|off|seats")
+    mode = auras.setMode(mode)
+    if not mode then
+        print("Padre Unit Frames: /padreuf harmful|mine|off|seats (all is an alias for harmful)")
         return
     end
-    auras.setMode(mode)
     print("Padre Unit Frames: " .. modeNames[mode])
 end

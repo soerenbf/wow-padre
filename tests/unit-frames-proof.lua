@@ -42,8 +42,8 @@ local function widget()
         end,
         GetFont = function(self) return "mock font path", self.fontSize end,
         SetFont = function(self, font, size, flags)
-            assert(font == "mock font path" and size == self.fontSize)
-            self.fontFlags = flags
+            assert(font == "mock font path" and size <= self.fontSize)
+            self.fontSize, self.fontFlags = size, flags
         end,
         SetColorTexture = function(self, ...) self.color = { ... } end,
         SetTextColor = function(self, ...) self.textColor = { ... } end,
@@ -86,7 +86,7 @@ local viewportWidth, viewportHeight = 2400, 768
 UIParent = { GetCenter = function() return viewportWidth / 2, viewportHeight / 2 end,
     GetTop = function() return viewportHeight end, GetSize = function() return viewportWidth, viewportHeight end }
 Enum = { PowerType = { Mana = 0 }, CustomAuraButtonDispelTypeTextureStyle = { BorderWithIcon = 1 } }
-AnchorUtil = { FlowDirection = { Right = 1, Left = 2, Down = 3 } }
+AnchorUtil = { FlowDirection = { Right = 1, Left = -1, Down = -1, Up = 1 } }
 AuraContainerSortMethod = { Default = 0 }
 SlashCmdList = {}
 function InCombatLockdown() return combat end
@@ -102,7 +102,7 @@ function CreateFrame(kind, name, parent, template)
         assert(not combat and parent.secure and template == "CustomAuraContainerTemplate")
         parent.auraContainers = parent.auraContainers or {}
         table.insert(parent.auraContainers, frame)
-        frame.groups, frame.slots, frame.enabled, frame.refreshes = {}, {}, true, 0
+        frame.groups, frame.slots, frame.groupOrder, frame.enabled, frame.refreshes = {}, {}, {}, true, 0
         frame.SetUnit = function(self, unit) self.unit = unit end
         frame.SetEditModePreviewEnabled = function(_, enabled) assert(enabled == false) end
         frame.SetEnabled = function(self, flag) self.enabled = flag end
@@ -111,6 +111,7 @@ function CreateFrame(kind, name, parent, template)
         frame.SetAuraSlotEnabled = function(self, key, enabled) self.slots[key].enabled = enabled end
         frame.SetFlowLayoutAnchorPoint = function(self, anchor) self.flowAnchor = anchor end
         frame.SetFlowLayoutGrowthDirection = function(self, x, y) self.flowDirections = { x, y } end
+        frame.SetFlowLayoutMaximumLineSize = function(self, size) self.flowLimit = size end
         frame.UpdateAllAuras = function(self) self.refreshes = self.refreshes + 1 end
         local function display(filter, options)
             local button = widget()
@@ -132,6 +133,7 @@ function CreateFrame(kind, name, parent, template)
             group.width = options.maxFrameCount * width + (options.maxFrameCount - 1) * options.layout.elementSpacing
             group.height = height
             self.groups[key] = group
+            table.insert(self.groupOrder, key)
         end
         frame.AddAuraSlot = function(self, key, filter, options)
             assert(not self.slots[key])
@@ -140,6 +142,7 @@ function CreateFrame(kind, name, parent, template)
         end
     elseif kind == "Cooldown" then
         assert(parent.auraButton)
+        frame.SetAllPoints = function(self) self.bounds = parent end
         frame.SetDrawSwipe = function(self, flag) self.swipe = flag end
         frame.SetReverse = function(self, flag) self.reverse = flag end
         frame.SetHideCountdownNumbers = function(self, flag) self.hideNumbers = flag end
@@ -287,7 +290,7 @@ local namespace = loadCompanion()
 assert(not cross and not PadreUnitFramesSettings, "wait for SavedVariables")
 PadreUnitFramesSettings = { debuffMode = "off", preserved = true }
 fire("ADDON_LOADED", "Unrelated")
-assert(not cross and namespace.auras.getMode() == "all")
+assert(not cross and namespace.auras.getMode() == "harmful")
 fire("ADDON_LOADED", "Padre_UnitFrames")
 assert(not cross and not next(buttons), "defer secure setup during lockdown")
 assert(not namespace.toggleMove(settingsPane))
@@ -322,48 +325,66 @@ end
 for unit in pairs(seats) do assert(cards[unit], "missing card for " .. unit) end
 local units = { "player", "party1", "party2", "party3", "party4" }
 local function checkAuraLayout(card, size)
-    local debuffs, right, left = unpack(card.auraContainers)
-    local row = debuffs.groups.debuffs
-    local priority, soul = debuffs.slots.priority.button, debuffs.slots.weakenedSoul.button
-    local bottom = debuffs.point
-    assert(bottom[1] == "TOPLEFT" and bottom[2] == card and bottom[3] == "BOTTOMLEFT")
-    assert(row.options.maxFrameCount == 3 and row.height >= 15)
-    local soulPoint, center = soul.point, priority.point
-    assert(soulPoint[1] == "BOTTOMRIGHT" and soulPoint[2] == card and soulPoint[3] == "BOTTOMRIGHT")
-    assert(center[1] == "CENTER" and center[2] == card and center[3] == "CENTER" and center[4] == 0)
+    local debuffRight, debuffLeft, buffRight, buffLeft = unpack(card.auraContainers)
     local health = card.bars[1]
     local manaTop = health.points.BOTTOMRIGHT[5] + health.bars[1].height
-    assert(bottom[4] == 2 and soulPoint[4] == -2)
-    assert(bottom[5] - row.height == manaTop + 2 and soulPoint[5] == manaTop + 2)
-    assert(bottom[4] + row.width < size + soulPoint[4] - soul.size[1], "debuffs must not overlap Weakened Soul")
-
     local name = health.labels[1]
     local nameLeft, nameRight = name.points.LEFT, name.points.RIGHT
-    assert(nameLeft[2] == health and nameLeft[3] == "LEFT" and nameLeft[4] == 3 and nameLeft[5] == 0)
-    assert(nameRight[2] == health and nameRight[3] == "RIGHT" and nameRight[4] == -3 and nameRight[5] == 0)
-    local nameTop, nameBottom = (size + name.fontSize) / 2, (size - name.fontSize) / 2
-    assert(math.max(bottom[5], soulPoint[5] + soul.size[2]) < nameBottom)
-    local priorityX, priorityY = priority.size[1] / 2, size / 2 + center[5]
-    assert(priority.size[2] > row.height and priorityY + priority.size[2] / 2 <= size - 2)
-    assert(priorityY - priority.size[2] / 2 >= nameTop + 2, "priority must not obscure the centered name")
+    assert(nameLeft[2] == health and nameLeft[3] == "LEFT" and nameLeft[4] == 3)
+    assert(nameRight[2] == health and nameRight[3] == "RIGHT" and nameRight[4] == -3)
+    assert(nameLeft[5] == 4 and nameRight[5] == 4)
+    local nameY = size / 2 + nameLeft[5]
+    local nameTop, nameBottom = nameY + name.fontSize / 2, nameY - name.fontSize / 2
+    local targetEdge = health.targetCue.textures[1] -- Symmetric target trim extends 2 units past each card.
+    local directions = AnchorUtil.FlowDirection
+    for i, container in ipairs({ debuffRight, debuffLeft }) do
+        local corner, x = i == 1 and "BOTTOMRIGHT" or "BOTTOMLEFT", i == 1 and -2 or 2
+        local point, row = container.point, container.groups.debuffs
+        assert(point[1] == corner and point[2] == card and point[3] == corner and point[4] == x)
+        assert(point[5] == manaTop + 2 and math.abs(x) >= -targetEdge.point[4])
+        assert(container.flowAnchor == corner and container.flowDirections[2] == directions.Up)
+        assert(container.flowDirections[1] == (i == 1 and directions.Left or directions.Right))
+        local iconWidth, iconHeight = row.button:GetSize()
+        local gap = row.options.layout.elementSpacing
+        local columns = math.floor((container.flowLimit + gap) / (iconWidth + gap))
+        assert(iconWidth == 10 and iconHeight == 10 and columns == 3 and row.options.maxFrameCount == 6)
+        assert(gap == 1 and row.options.layout.lineSpacing == 1)
+        assert(2 * (math.abs(x) + container.flowLimit) < size, "full debuff corners must not overlap")
+        assert(point[5] + 2 * iconHeight + row.options.layout.lineSpacing < nameBottom, "debuffs must clear the name")
+    end
 
-    local rightPoint, leftPoint = right.point, left.point
+    local priority = debuffRight.slots.priority.button
+    local center = priority.point
+    assert(center[1] == "CENTER" and center[2] == card and center[3] == "CENTER" and center[4] == 0)
+    local priorityX, priorityY = priority.size[1] / 2, size / 2 + center[5]
+    assert(priority.size[1] == 17 and priority.size[2] == 17)
+    assert(priorityY - priority.size[2] / 2 >= nameTop + 1 and priorityY + priority.size[2] / 2 < size)
+
+    local rightPoint, leftPoint = buffRight.point, buffLeft.point
     assert(rightPoint[1] == "TOPRIGHT" and rightPoint[2] == card and rightPoint[3] == "TOPRIGHT")
     assert(leftPoint[1] == "TOPLEFT" and leftPoint[2] == card and leftPoint[3] == "TOPLEFT")
-    assert(rightPoint[4] == -2 and leftPoint[4] == 2)
-    assert(right.flowAnchor == "TOPRIGHT" and right.flowDirections[1] == AnchorUtil.FlowDirection.Left
-        and right.flowDirections[2] == AnchorUtil.FlowDirection.Down)
-    assert(leftPoint[4] + left.groups.buffs.width < size / 2 - priorityX)
-    assert(size + rightPoint[4] - right.groups.buffs.width > size / 2 + priorityX)
+    assert(rightPoint[4] == -2 and leftPoint[4] == 2 and rightPoint[5] == -2 and leftPoint[5] == -2)
+    assert(buffRight.flowAnchor == "TOPRIGHT" and buffRight.flowDirections[1] == directions.Left
+        and buffRight.flowDirections[2] == directions.Down)
+    local tracked, normal, other = buffRight.groups.tracked, buffRight.groups.buffs, buffLeft.groups.buffs
+    assert(buffRight.groupOrder[1] == "tracked" and buffRight.groupOrder[2] == "buffs")
+    for _, row in ipairs({ tracked, normal, other }) do
+        local w, h = row.button:GetSize()
+        assert(w == 10 and h == 10 and row.options.maxFrameCount == 2)
+        assert(row.options.layout.elementSpacing == 1 and not row.options.layout.forceNewLine)
+    end
+    assert(buffRight.flowLimit == tracked.width and buffRight.flowLimit == normal.width and normal.options.layout.lineSpacing == 1)
+    assert(-rightPoint[4] + buffRight.flowLimit < size / 2 - priorityX)
+    assert(leftPoint[4] + other.width < size / 2 - priorityX, "both buff corners must clear the priority icon")
+    assert(math.min(-leftPoint[5], -rightPoint[5], leftPoint[4], -rightPoint[4]) >= targetEdge.point[5])
     local range, state = health.range.labels[1], health.labels[2]
-    assert(range.points.RIGHT[4] < -priorityX and state.points.LEFT[4] > priorityX)
-    for i, container in ipairs({ left, right }) do
-        local group, cue = container.groups.buffs, i == 1 and range or state
-        assert(group.options.maxFrameCount == 2 and container.point[5] == -2)
-        local cueY = size / 2 + cue.points.LEFT[5]
-        assert(cue.maxLines == 1 and cue.points.RIGHT[5] == cue.points.LEFT[5])
-        assert(size - 2 - group.height > cueY + cue.fontSize / 2)
-        assert(cueY - cue.fontSize / 2 > nameTop, "side cue must not obscure the centered name")
+    for _, cue in ipairs({ range, state }) do
+        local lp, rp = cue.points.LEFT, cue.points.RIGHT
+        assert(lp[3] == "LEFT" and rp[3] == "CENTER" and lp[4] == 1 and rp[4] == -10)
+        local cueY = size / 2 + lp[5]
+        assert(cue.maxLines == 1 and rp[5] == lp[5] and rp[4] < -priorityX)
+        assert(size + leftPoint[5] - other.height > cueY + cue.fontSize / 2)
+        assert(cueY - cue.fontSize / 2 > nameTop, "side cue must not obscure the name")
     end
 end
 local function checkLayout(size, gap)
@@ -407,23 +428,48 @@ local function checkShown(...)
     for _, unit in ipairs({ ... }) do expected[unit] = true end
     for unit, card in pairs(cards) do assert(card.shown == (expected[unit] == true), "wrong visibility for " .. unit) end
 end
+local function checkTrackedRanks(ids)
+    local expected = {
+        17, 592, 600, 3747, 6065, 6066, 10898, 10899, 10900, 10901,
+        139, 6074, 6075, 6076, 6077, 6078, 10927, 10928, 10929, 25315,
+    }
+    local count = 0
+    for _ in pairs(ids) do count = count + 1 end
+    assert(count == #expected, "only Shield and Renew rank IDs belong in the exception set")
+    for _, id in ipairs(expected) do assert(ids[id] == true, "missing buff rank " .. id) end
+end
 local function checkMode(enabled, filter)
     for unit, card in pairs(cards) do
-        local debuffs, right, left = unpack(card.auraContainers)
-        assert(#card.auraContainers == 3)
+        local debuffRight, debuffLeft, right, left = unpack(card.auraContainers)
+        assert(#card.auraContainers == 4)
         for _, container in ipairs(card.auraContainers) do assert(container.unit == unit and container.mouse == false) end
-        local row, priority, soul = debuffs.groups.debuffs, debuffs.slots.priority, debuffs.slots.weakenedSoul
-        assert(debuffs.enabled and row.enabled == enabled and priority.enabled == enabled)
-        assert(not filter or row.filter == filter)
-        assert(row.button.dispel and not row.options.candidateFilters, "ordinary row must retain all filter-eligible auras")
+        local rightRow, leftRow = debuffRight.groups.debuffs, debuffLeft.groups.debuffs
+        local priority = debuffRight.slots.priority
+        assert(debuffRight.enabled and debuffLeft.enabled and priority.enabled == enabled)
+        assert(not filter or rightRow.filter == filter)
+        assert(leftRow.filter == "HARMFUL|!DISPELLABLE")
+        assert(rightRow.button.dispel and not leftRow.button.dispel)
+        for _, row in ipairs({ rightRow, leftRow }) do
+            assert(row.enabled == enabled and not row.options.candidateFilters, "ordinary rows must use native category filters")
+            local cooldown = row.button.cooldown
+            assert(cooldown.bounds == row.button and cooldown.swipe and cooldown.reverse and cooldown.hideNumbers
+                and cooldown.mouse == false)
+        end
         assert(priority.filter == "HARMFUL|RAID" and priority.options.candidateFilters.isPriorityAura == true)
+        assert(not priority.options.candidateFilters.includeSpellIDs and not next(debuffLeft.slots))
+        assert(next(debuffRight.slots) == "priority" and not next(debuffRight.slots, "priority"))
         assert(priority.options.sortMethod == AuraContainerSortMethod.Default and priority.button.dispel)
-        assert(soul.enabled and soul.filter == "HARMFUL" and soul.options.candidateFilters.includeSpellIDs[6788] == true)
-        local cooldown = soul.button.cooldown
-        assert(cooldown and cooldown.swipe and cooldown.reverse and cooldown.mouse == false)
         assert(right.enabled and right.groups.buffs.filter == "HELPFUL|PLAYER|RAID_IN_COMBAT")
         assert(left.enabled == not combat and left.groups.buffs.filter == "HELPFUL|PLAYER|!RAID_IN_COMBAT")
+        assert(right.groups.buffs.options.candidateFilters.isFromPlayerOrPlayerPet == true)
+        assert(left.groups.buffs.options.candidateFilters.isFromPlayerOrPlayerPet == true)
         assert(right.groups.buffs.enabled and left.groups.buffs.enabled)
+        local tracked = right.groups.tracked
+        assert(tracked.enabled and tracked.filter == "HELPFUL|PLAYER" and not left.groups.tracked)
+        assert(tracked.options.candidateFilters.isFromPlayerOrPlayerPet == true)
+        checkTrackedRanks(tracked.options.candidateFilters.includeSpellIDs)
+        checkTrackedRanks(right.groups.buffs.options.candidateFilters.excludeSpellIDs)
+        checkTrackedRanks(left.groups.buffs.options.candidateFilters.excludeSpellIDs)
     end
 end
 checkShown()
@@ -673,9 +719,9 @@ for unit, card in pairs(cards) do
     assert(tl[2] == card and tl[4] == 1 and tl[5] == -1 and br[2] == card and br[4] == -1 and br[5] == 1)
     assert(name.justify == "CENTER" and name.fontFlags == "OUTLINE" and not name.wrap and name.maxLines == 1)
     checkHealthColor(card, 0.20, 0.70, 0.35)
-    local debuffs, right, left = unpack(card.auraContainers)
-    assert(debuffs.refreshes == 3 and right.refreshes == 2 and left.refreshes == 2,
-        "refresh each aura container once per roster update and debuffs again on SPELLS_CHANGED")
+    local debuffRight, debuffLeft, right, left = unpack(card.auraContainers)
+    assert(debuffRight.refreshes == 3 and debuffLeft.refreshes == 3 and right.refreshes == 2 and left.refreshes == 2,
+        "refresh each aura container once per roster update and both debuff corners again on SPELLS_CHANGED")
     card.scripts.OnEnter(card)
     assert(GameTooltip.shown and GameTooltip.unit == unit)
     card.scripts.OnLeave(card)
@@ -686,9 +732,13 @@ local health1, health2 = cards.party1.bars[1], cards.party2.bars[1]
 data.party1.dead, data.party2.dead, data.party2.powerType = true, true, 1
 fire("UNIT_HEALTH", "party2")
 assert(health1.labels[2].text == "" and health2.labels[2].text == "Dead" and not health2.bars[1].shown)
+assert(health2.range.alphaInput[1] == false, "status takes precedence in the shared cue lane")
 data.party2.connected = false
 fire("UNIT_CONNECTION", "party2")
-assert(health2.labels[2].text == "Offline")
+assert(health2.labels[2].text == "Off" and health2.range.alphaInput[1] == false)
+data.party2.connected, data.party2.dead = true, false
+fire("UNIT_CONNECTION", "party2")
+assert(health2.labels[2].text == "" and health2.range.alphaInput[1] == data.party2.checked)
 hasTarget = false
 fire("PLAYER_TARGET_CHANGED")
 for _, card in pairs(cards) do assert(card.bars[1].targetCue.alphaInput[1] == false) end
@@ -721,7 +771,9 @@ checkEmpty(left)
 assert(cards.party2.point[4] == 102 and cards.party2.attrs.unit == "party2", "changing roster must not reseat cards")
 
 mode("all")
-assert(SLASH_PADREUNITFRAMES1 == "/padreuf")
+assert(SLASH_PADREUNITFRAMES1 == "/padreuf" and PadreUnitFramesSettings.debuffMode == "harmful")
+checkMode(true, "HARMFUL|DISPELLABLE")
+mode("harmful")
 checkMode(true, "HARMFUL|DISPELLABLE")
 mode("mine")
 checkMode(true, "HARMFUL|RAID")
@@ -771,24 +823,26 @@ assert(namespace.preferences.showWhenSolo and namespace.preferences.emptySeats =
 assert(namespace.preferences.healthColor == namespace.HealthColor.CLASS)
 assert(namespace.preferences.cardSize == 96 and namespace.preferences.cardGap == 6 and cross.size[1] == 300)
 for _, card in pairs(buttons) do
-    local debuffs, right, left = unpack(card.auraContainers)
-    assert(not debuffs.groups.debuffs.enabled and not debuffs.slots.priority.enabled)
-    assert(debuffs.slots.weakenedSoul.enabled and right.enabled and left.enabled)
+    local debuffRight, debuffLeft, right, left = unpack(card.auraContainers)
+    assert(not debuffRight.groups.debuffs.enabled and not debuffLeft.groups.debuffs.enabled)
+    assert(not debuffRight.slots.priority.enabled and right.enabled and left.enabled)
     assert(card.shown == (card.attrs.unit == "player"))
     if card.shown then checkHealthColor(card, 1, 1, 1) end
 end
 assert(PadreSettings == bindingSettings)
 
-data.player.class, data.party1.class = "MAGE", "PRIEST"
+PadreUnitFramesSettings = { debuffMode = "all", preserved = true }
 namespace = loadCompanion()
 fire("ADDON_LOADED", "Padre_UnitFrames")
+assert(namespace.auras.getMode() == "harmful" and PadreUnitFramesSettings.debuffMode == "harmful")
+assert(PadreUnitFramesSettings.preserved)
 for _, card in pairs(buttons) do
-    assert(not card.auraContainers[1].slots.weakenedSoul, "the viewer, not the card's unit, must be a Priest")
+    local debuffRight, debuffLeft = unpack(card.auraContainers)
+    assert(debuffRight.groups.debuffs.enabled and debuffRight.groups.debuffs.filter == "HARMFUL|DISPELLABLE")
+    assert(debuffLeft.groups.debuffs.enabled and debuffLeft.groups.debuffs.filter == "HARMFUL|!DISPELLABLE")
 end
-roster("solo")
-data.player.class, data.party1.class = "PRIEST", "MAGE"
 
--- Keep both old anchors and aura values without rewriting storage.
+-- Keep both old anchors and unaffected preferences without rewriting storage.
 local legacy = { debuffMode = "mine", position = { x = 70, y = -80 }, rightPosition = { x = 628, y = -39 },
     emptySeats = "unknown", showWhenSolo = false, healthColor = "unknown", cardSize = math.huge, cardGap = 2.5 }
 local legacyLeft, legacyRight = legacy.position, legacy.rightPosition
@@ -887,9 +941,10 @@ checkPosition(movers[2], 424, -80)
 namespace.cancelMove()
 assert(PadreUnitFramesSettings.rightPosition == lockedRight)
 -- Rebuild with a taller locale font at minimum size and zero card spacing.
-nameFontSize, PadreUnitFramesSettings = 15, { cardSize = 72, cardGap = 0 }
+nameFontSize, PadreUnitFramesSettings = 15, { cardSize = 72, cardGap = 0, debuffMode = "harmful" }
 namespace = loadCompanion()
 fire("ADDON_LOADED", "Padre_UnitFrames")
+assert(namespace.auras.getMode() == "harmful" and PadreUnitFramesSettings.debuffMode == "harmful")
 for _, card in pairs(buttons) do
     assert(card.bars[1].labels[1].fontSize == 15 and card.size[1] == 72)
     checkAuraLayout(card, 72)
