@@ -40,9 +40,9 @@ local function widget()
             self.vertices = self.vertices or {}
             self.vertices[index] = { x, y }
         end,
-        GetFont = function(self) return "mock font path", self.fontSize end,
+        GetFont = function(self) return "mock font path", self.fontSize, self.fontFlags end,
         SetFont = function(self, font, size, flags)
-            assert(font == "mock font path" and size <= self.fontSize)
+            assert(font == "mock font path" and size > 0)
             self.fontSize, self.fontFlags = size, flags
         end,
         SetColorTexture = function(self, ...) self.color = { ... } end,
@@ -332,7 +332,7 @@ local function checkAuraLayout(card, size)
     local nameLeft, nameRight = name.points.LEFT, name.points.RIGHT
     assert(nameLeft[2] == health and nameLeft[3] == "LEFT" and nameLeft[4] == 3)
     assert(nameRight[2] == health and nameRight[3] == "RIGHT" and nameRight[4] == -3)
-    assert(nameLeft[5] == 4 and nameRight[5] == 4)
+    assert(nameLeft[5] == 2 and nameRight[5] == 2)
     local nameY = size / 2 + nameLeft[5]
     local nameTop, nameBottom = nameY + name.fontSize / 2, nameY - name.fontSize / 2
     local targetEdge = health.targetCue.textures[1] -- Symmetric target trim extends 2 units past each card.
@@ -347,8 +347,8 @@ local function checkAuraLayout(card, size)
         local iconWidth, iconHeight = row.button:GetSize()
         local gap = row.options.layout.elementSpacing
         local columns = math.floor((container.flowLimit + gap) / (iconWidth + gap))
-        assert(iconWidth == 10 and iconHeight == 10 and columns == 3 and row.options.maxFrameCount == 6)
-        assert(gap == 1 and row.options.layout.lineSpacing == 1)
+        assert(iconWidth == 12 and iconHeight == 12 and columns == 2 and row.options.maxFrameCount == 4)
+        assert(gap == 1 and row.options.layout.lineSpacing == 0)
         assert(2 * (math.abs(x) + container.flowLimit) < size, "full debuff corners must not overlap")
         assert(point[5] + 2 * iconHeight + row.options.layout.lineSpacing < nameBottom, "debuffs must clear the name")
     end
@@ -370,10 +370,11 @@ local function checkAuraLayout(card, size)
     assert(buffRight.groupOrder[1] == "tracked" and buffRight.groupOrder[2] == "buffs")
     for _, row in ipairs({ tracked, normal, other }) do
         local w, h = row.button:GetSize()
-        assert(w == 10 and h == 10 and row.options.maxFrameCount == 2)
+        assert(w == 12 and h == 12 and row.options.maxFrameCount == 2)
         assert(row.options.layout.elementSpacing == 1 and not row.options.layout.forceNewLine)
     end
     assert(buffRight.flowLimit == tracked.width and buffRight.flowLimit == normal.width and normal.options.layout.lineSpacing == 1)
+    assert(tracked.options.layout.groupSpacing == 1 and normal.options.layout.groupSpacing == 1)
     assert(-rightPoint[4] + buffRight.flowLimit < size / 2 - priorityX)
     assert(leftPoint[4] + other.width < size / 2 - priorityX, "both buff corners must clear the priority icon")
     assert(math.min(-leftPoint[5], -rightPoint[5], leftPoint[4], -rightPoint[4]) >= targetEdge.point[5])
@@ -946,7 +947,7 @@ namespace = loadCompanion()
 fire("ADDON_LOADED", "Padre_UnitFrames")
 assert(namespace.auras.getMode() == "harmful" and PadreUnitFramesSettings.debuffMode == "harmful")
 for _, card in pairs(buttons) do
-    assert(card.bars[1].labels[1].fontSize == 15 and card.size[1] == 72)
+    assert(card.bars[1].labels[1].fontSize == 11 and card.size[1] == 72)
     checkAuraLayout(card, 72)
 end
 print("unit-frames proof: passed (two-cross layout, 12/15-unit name clearance, preferences, native aura wiring, mocked display and raid seat inspection)")

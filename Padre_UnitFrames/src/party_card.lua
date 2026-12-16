@@ -101,24 +101,29 @@ local function makeCard(parent, unit)
     local manaType = Enum.PowerType.Mana
 
     local name = makeLabel(health, "GameFontHighlight")
-    name:SetPoint("LEFT", health, "LEFT", 3, 4)
-    name:SetPoint("RIGHT", health, "RIGHT", -3, 4)
+    name:SetPoint("LEFT", health, "LEFT", 3, 2)
+    name:SetPoint("RIGHT", health, "RIGHT", -3, 2)
+    local nameFont, nameSize, nameFlags = name:GetFont()
+    function card:FitName(size)
+        -- At small sizes, keep the line above both full debuff grids.
+        name:SetFont(nameFont, math.min(nameSize, size - 61), nameFlags)
+    end
     name:SetJustifyH("CENTER")
     name:SetWordWrap(false)
     name:SetMaxLines(1)
     local target = makeTargetCue(health, card)
     -- Share the upper-left cue lane so the top-right buffs can wrap around the priority icon.
-    local state = makeLabel(health, "GameFontHighlightSmall", 10)
-    state:SetPoint("LEFT", health, "LEFT", 1, 18)
-    state:SetPoint("RIGHT", health, "CENTER", -10, 18)
+    local state = makeLabel(health, "GameFontHighlightSmall", 9)
+    state:SetPoint("LEFT", health, "LEFT", 1, 17)
+    state:SetPoint("RIGHT", health, "CENTER", -10, 17)
     state:SetWordWrap(false)
     state:SetMaxLines(1)
 
     local range = CreateFrame("Frame", nil, health)
     range:SetAllPoints()
-    local rangeText = makeLabel(range, "GameFontHighlightSmall", 10)
-    rangeText:SetPoint("LEFT", range, "LEFT", 1, 18)
-    rangeText:SetPoint("RIGHT", range, "CENTER", -10, 18)
+    local rangeText = makeLabel(range, "GameFontHighlightSmall", 9)
+    rangeText:SetPoint("LEFT", range, "LEFT", 1, 17)
+    rangeText:SetPoint("RIGHT", range, "CENTER", -10, 17)
     rangeText:SetWordWrap(false)
     rangeText:SetMaxLines(1)
     rangeText:SetTextColor(0.69, 0.80, 0.94)
@@ -298,6 +303,7 @@ function ns.refreshGeometry()
         for _, mover in ipairs(movers) do mover:SetSize(crossSize, crossSize) end
         for i, seat in ipairs(seats) do
             layoutSeat(cards[i], cross, seat)
+            cards[i]:FitName(cardSize)
             for _, mover in ipairs(movers) do layoutSeat(mover.placeholders[i], mover, seat) end
         end
         if editing and rightUsesDefault then placeDefaultRight() end

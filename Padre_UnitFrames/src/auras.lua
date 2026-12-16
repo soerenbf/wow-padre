@@ -20,7 +20,7 @@ local trackedBuffs = {
     [6078] = true, [10927] = true, [10928] = true, [10929] = true, [25315] = true,
 }
 local debuffs = {}
-local edgeInset, iconSize = 2, 10
+local edgeInset, iconSize = 2, 12
 PadreUnitFramesAuras = auras
 
 local function initializeIcon(button, size, showDispelType)
@@ -76,12 +76,13 @@ local function makeBuffRow(card, unit, filter, right)
         row:SetFlowLayoutMaximumLineSize(2 * iconSize + 1)
         row:AddAuraGroup("tracked", playerBuffs, {
             candidateFilters = { isFromPlayerOrPlayerPet = true, includeSpellIDs = trackedBuffs },
-            maxFrameCount = 2, layout = { elementSpacing = 1 }, initializeFrame = initializeBuff,
+            maxFrameCount = 2, layout = { elementSpacing = 1, groupSpacing = 1 }, initializeFrame = initializeBuff,
         })
     end
     row:AddAuraGroup("buffs", filter, {
         candidateFilters = { isFromPlayerOrPlayerPet = true, excludeSpellIDs = trackedBuffs },
-        maxFrameCount = 2, layout = { elementSpacing = 1, lineSpacing = 1 }, initializeFrame = initializeBuff,
+        maxFrameCount = 2, layout = { elementSpacing = 1, lineSpacing = 1, groupSpacing = 1 },
+        initializeFrame = initializeBuff,
     })
     return row
 end
@@ -93,9 +94,9 @@ local function makeDebuffCorner(card, unit, filter, right)
     local directions = AnchorUtil.FlowDirection
     container:SetFlowLayoutAnchorPoint(corner)
     container:SetFlowLayoutGrowthDirection(right and directions.Left or directions.Right, directions.Up)
-    container:SetFlowLayoutMaximumLineSize(3 * iconSize + 2)
+    container:SetFlowLayoutMaximumLineSize(2 * iconSize + 1)
     container:AddAuraGroup("debuffs", filter, {
-        maxFrameCount = 6, layout = { elementSpacing = 1, lineSpacing = 1 },
+        maxFrameCount = 4, layout = { elementSpacing = 1, lineSpacing = 0 },
         initializeFrame = function(button)
             initializeIcon(button, iconSize, right)
             local cooldown = CreateFrame("Cooldown", nil, button)
