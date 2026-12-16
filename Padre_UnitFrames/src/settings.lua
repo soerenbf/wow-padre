@@ -1,8 +1,10 @@
 local _, ns = ...
 local auras, preferences = ns.auras, ns.preferences
-local DebuffMode, EmptySeats = ns.DebuffMode, ns.EmptySeats
+local DebuffMode, EmptySeats, HealthColor = ns.DebuffMode, ns.EmptySeats, ns.HealthColor
 local debuffModes = { DebuffMode.ALL, DebuffMode.MINE, DebuffMode.OFF }
 local emptySeatModes = { EmptySeats.SHOW, EmptySeats.HIDE }
+local healthColors = { HealthColor.DEFAULT, HealthColor.CLASS }
+local healthColorNames = { [HealthColor.DEFAULT] = "Default", [HealthColor.CLASS] = "Class color" }
 auras.modeNames = {
     [DebuffMode.ALL] = "All dispellable", [DebuffMode.MINE] = "Only what I can dispel", [DebuffMode.OFF] = "None",
 }
@@ -52,16 +54,26 @@ function auras.buildSettings(parent)
     debuffLabel:SetText("Debuffs")
     local debuffs = addDropdown(parent, "PadreUnitFramesDebuffDropdown", debuffLabel, "debuffMode",
         debuffModes, auras.modeNames, auras.setMode)
+    local colorLabel = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    colorLabel:SetPoint("TOP", debuffs, "BOTTOM", 0, -14)
+    colorLabel:SetText("Health color")
+    local color = addDropdown(parent, "PadreUnitFramesHealthColorDropdown", colorLabel, "healthColor",
+        healthColors, healthColorNames, function(value)
+            if not ns.setPreference("healthColor", value) then return end
+            ns.refreshHealthColors()
+            ns.refreshSettings()
+        end)
     function ns.refreshSettings()
         solo:SetChecked(preferences.showWhenSolo)
         UIDropDownMenu_SetText(empty, emptySeatNames[preferences.emptySeats])
         UIDropDownMenu_SetText(debuffs, auras.modeNames[preferences.debuffMode])
+        UIDropDownMenu_SetText(color, healthColorNames[preferences.healthColor])
     end
     parent:SetScript("OnShow", ns.refreshSettings)
 
     local move = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     move:SetSize(110, 24)
-    move:SetPoint("TOP", debuffs, "BOTTOM", 0, -16)
+    move:SetPoint("TOP", color, "BOTTOM", 0, -16)
     move:SetText("Move")
     move:SetScript("OnClick", function()
         if not ns.toggleMove(parent) then

@@ -1,9 +1,12 @@
 local _, ns = ...
 local DebuffMode = { ALL = "all", MINE = "mine", OFF = "off" }
 local EmptySeats = { SHOW = "show", HIDE = "hide" }
-ns.DebuffMode, ns.EmptySeats = DebuffMode, EmptySeats
+local HealthColor = { DEFAULT = "default", CLASS = "class" }
+ns.DebuffMode, ns.EmptySeats, ns.HealthColor = DebuffMode, EmptySeats, HealthColor
 
-local defaults = { debuffMode = DebuffMode.ALL, emptySeats = EmptySeats.SHOW, showWhenSolo = false }
+local defaults = {
+    debuffMode = DebuffMode.ALL, emptySeats = EmptySeats.SHOW, showWhenSolo = false, healthColor = HealthColor.DEFAULT,
+}
 local preferences = {}
 ns.preferences = preferences
 for key, value in pairs(defaults) do preferences[key] = value end
@@ -11,6 +14,7 @@ for key, value in pairs(defaults) do preferences[key] = value end
 local function valid(key, value)
     if key == "debuffMode" then return value == DebuffMode.ALL or value == DebuffMode.MINE or value == DebuffMode.OFF end
     if key == "emptySeats" then return value == EmptySeats.SHOW or value == EmptySeats.HIDE end
+    if key == "healthColor" then return value == HealthColor.DEFAULT or value == HealthColor.CLASS end
     if key == "showWhenSolo" then return type(value) == "boolean" end
     return false
 end

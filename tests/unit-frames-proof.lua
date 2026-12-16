@@ -8,9 +8,9 @@ local settingsPane = { GetFrameLevel = function() return 5 end }
 local function unprotected(self) assert(not combat or not (self.secure or self.protected), "protected mutation in combat") end
 local function widget()
     return {
-        scripts = {}, attrs = {}, labels = {}, bars = {}, textures = {}, shown = true,
-        SetPoint = function(self, ...) unprotected(self); self.point = { ... } end,
-        ClearAllPoints = function(self) unprotected(self); self.point, self.nativeX, self.nativeY = nil, nil, nil end,
+        scripts = {}, attrs = {}, labels = {}, bars = {}, textures = {}, points = {}, shown = true,
+        SetPoint = function(self, anchor, ...) unprotected(self); self.point = { anchor, ... }; self.points[anchor] = self.point end,
+        ClearAllPoints = function(self) unprotected(self); self.point, self.nativeX, self.nativeY, self.points = nil, nil, nil, {} end,
         SetSize = function(self, ...) unprotected(self); self.size = { ... } end,
         GetSize = function(self)
             if self.bounds then return self.bounds:GetSize() end
@@ -27,9 +27,14 @@ local function widget()
         StopMovingOrSizing = function(self) unprotected(self); assert(self.moving); self.moving = false end,
         SetAllPoints = function(self, frame) self.bounds = frame end,
         SetHeight = function(self, height) self.height = height end,
-        SetWidth = noop, SetJustifyH = noop, SetColorTexture = function(self, ...) self.color = { ... } end,
+        SetWidth = function(self, width) self.width = width end,
+        SetJustifyH = function(self, justify) self.justify = justify end,
+        SetWordWrap = function(self, wrap) self.wrap = wrap end,
+        GetFont = function() return "mock font path", 12 end,
+        SetFont = function(self, font, size, flags) assert(font == "mock font path" and size == 12); self.fontFlags = flags end,
+        SetColorTexture = function(self, ...) self.color = { ... } end,
         SetTextColor = function(self, ...) self.textColor = { ... } end,
-        SetStatusBarTexture = noop, SetStatusBarColor = noop, SetTexture = noop,
+        SetStatusBarTexture = noop, SetStatusBarColor = function(self, ...) self.barColor = { ... } end, SetTexture = noop,
         SetScript = function(self, key, handler) self.scripts[key] = handler end,
         SetAttribute = function(self, key, value) assert(not combat); self.attrs[key] = value end,
         SetText = function(self, text) self.text = text end,
@@ -86,7 +91,7 @@ function CreateFrame(kind, name, parent, template)
         frame.UpdateAllAuras = function(self) self.refreshes = self.refreshes + 1 end
         frame.AddAuraGroup = function(self, key, filter, options)
             self:SetAuraGroupFilterString(key, filter)
-            assert(options.maxFrameCount >= 2)
+            assert(options.maxFrameCount == 7)
             local iconBound, typeBound
             local button = widget()
             button.EnableMouse = function(_, flag) assert(flag == false) end
@@ -102,7 +107,8 @@ function CreateFrame(kind, name, parent, template)
             self.rowHeight = button.size[2]
         end
     elseif kind == "StatusBar" then
-        assert(parent.secure)
+        assert(parent.secure or parent.statusBar)
+        frame.statusBar = true
         parent.bars[#parent.bars + 1] = frame
         frame.SetMinMaxValues = function(self, min, max) assert(min == 0); self.max = max end
         frame.SetValue = function(self, value) self.value = value end
@@ -119,7 +125,7 @@ function CreateFrame(kind, name, parent, template)
         frame.UnregisterEvent = function(_, event) registered[event] = nil end
         frame.RegisterUnitEvent = function(_, event, unit) registered[event] = unit end
     else
-        assert(kind == "Frame" and parent.secure)
+        assert(kind == "Frame" and parent.statusBar)
         parent.range = frame
     end
     return frame
@@ -130,14 +136,26 @@ local function opaque()
     return setmetatable({}, { __index = fail, __lt = fail, __le = fail, __add = fail, __sub = fail,
         __div = fail, __mul = fail, __concat = fail, __tostring = fail })
 end
-local seats = { player = { 0, -96 }, party1 = { 0, 0 }, party2 = { 208, -96 },
-    party3 = { 0, -192 }, party4 = { -208, -96 } }
+local seats = { player = { 0, -108 }, party1 = { 0, 0 }, party2 = { 108, -108 },
+    party3 = { 0, -216 }, party4 = { -108, -108 } }
 local data = {}
 for unit in pairs(seats) do
     data[unit] = { name = opaque(), hp = opaque(), maxHP = opaque(), mp = opaque(), maxMP = opaque(),
         compared = opaque(), inRange = opaque(), checked = opaque(), connected = true, powerType = Enum.PowerType.Mana }
 end
 local hasTarget = true
+local secretClass, secretName = "SECRET_CLASS", opaque()
+RAID_CLASS_COLORS = setmetatable({ PRIEST = { r = 1, g = 1, b = 1 }, MAGE = { r = 0.25, g = 0.78, b = 0.92 } }, {
+    __index = function(_, class) assert(class ~= secretClass, "looked up a secret class token") end,
+})
+data.player.class, data.party1.class, data.party2.class, data.party3.class = "PRIEST", "MAGE", secretClass, "UNKNOWN"
+function issecretvalue(value) return value == secretClass or value == secretName end
+function UnitClass(unit) return nil, data[unit].class end
+local glyphs = { PADDUP = "|A:MockDPadUp:18:18|a", PADDRIGHT = "|TMockDPadRight:18:18|t", PADDDOWN = "PADDDOWN" }
+function GetBindingText(key, mode)
+    assert(mode == 1 and (glyphs[key] or key == "PADDLEFT"), "use only the fixed D-pad labels")
+    return glyphs[key]
+end
 function UnitExists(unit) if unit == "target" then return hasTarget end; return occupied[unit] == true end
 function UnitName(unit) return data[unit].name, "Realm" end
 function UnitHealth(unit) return data[unit].hp end
@@ -228,7 +246,7 @@ local function checkPosition(frame, x, y)
 end
 checkPosition(cross, 0, -39)
 checkPosition(left, 0, -39)
-checkPosition(right, 628, -39)
+checkPosition(right, 324, -39)
 assert(cross.clamped and left.clamped and right.clamped and not right.shown and not grid.shown)
 assert(not PadreUnitFramesSettings.position and not PadreUnitFramesSettings.rightPosition)
 
@@ -244,17 +262,24 @@ for _, card in pairs(buttons) do
     assert(card.attrs["*type1"] == "target" and card.attrs["*type2"] == "togglemenu")
     assert(card.clicks[1] == "LeftButtonUp" and card.clicks[2] == "RightButtonUp" and not card.scripts.OnClick)
     assert(not card.dragButton and not card.scripts.OnDragStart and not card.scripts.OnDragStop)
+    assert(card.size[1] == 92 and card.size[2] == card.size[1])
     local debuffs = card.debuffs
-    assert(debuffs.unit == unit and debuffs.rowWidth <= card.size[1])
     assert(debuffs.point[1] == "TOPLEFT" and debuffs.point[2] == card and debuffs.point[3] == "BOTTOMLEFT")
+    assert(debuffs.unit == unit and debuffs.rowWidth + debuffs.point[4] <= card.size[1])
 end
 for unit in pairs(seats) do assert(cards[unit], "missing card for " .. unit) end
+local gap = cards.party2.point[4] - cards.player.size[1]
+assert(gap == 16 and -cards.party4.point[4] - cards.player.size[1] == gap)
 local function checkVerticalGap(above, below)
-    local gap = above.point[5] - above.size[2] - below.point[5]
+    assert(above.point[5] - above.size[2] - below.point[5] == gap)
     assert(gap > above.debuffs.rowHeight - above.debuffs.point[5], "debuff row overlaps the card below")
 end
 checkVerticalGap(cards.party1, cards.player)
 checkVerticalGap(cards.player, cards.party3)
+local bottom = cards.party3
+assert(cross.size[1] == 3 * bottom.size[1] + 2 * gap)
+assert(cross.size[2] == -bottom.point[5] + bottom.size[2] + bottom.debuffs.rowHeight - bottom.debuffs.point[5])
+for _, mover in ipairs(movers) do assert(mover.size[1] == cross.size[1] and mover.size[2] == cross.size[2]) end
 
 local function checkShown(...)
     local expected = {}
@@ -329,11 +354,12 @@ checkEmpty(right, 1, 2, 3, 4, 5)
 assert(grid.bounds == UIParent and grid.mouse == false and grid.strata == "BACKGROUND")
 local lineCount = #grid.textures
 assert(lineCount > 2 and grid.textures[1].size[2] == 768 and grid.textures[lineCount].size[1] == 2400)
+assert(4 * (grid.textures[2].point[4] - grid.textures[1].point[4]) == cards.party2.point[4])
 grid.scripts.OnSizeChanged(grid, 800, 600)
 assert(grid.textures[1].size[2] == 600 and not grid.textures[lineCount].shown)
 grid.scripts.OnSizeChanged(grid, 2400, 768)
 assert(#grid.textures == lineCount and grid.textures[lineCount].shown, "resize reuses grid lines")
-local symbols = { "•", "↑", "→", "↓", "←" }
+local symbols = { "+", glyphs.PADDUP, glyphs.PADDRIGHT, "Down", "Left" }
 for _, mover in ipairs(movers) do
     assert(mover.strata == "DIALOG")
     local upper = mover.grabs[2]
@@ -355,10 +381,14 @@ for _, mover in ipairs(movers) do
         assert(grab.mouse and grab.dragButton == "LeftButton")
     end
 end
+glyphs.PADDDOWN = "|A:MockDPadDown:18:18|a"
+fire("GAME_PAD_ACTIVE_CHANGED")
+assert(left.placeholders[4].labels[1].text == glyphs.PADDDOWN and right.placeholders[4].labels[1].text == glyphs.PADDDOWN)
+checkEdit(true)
 local grab = startDrag(left, 2)
 dragTo(left, 93, -122)
 checkPosition(cross, 93, -122)
-checkPosition(right, 628, -39)
+checkPosition(right, 324, -39)
 dragTo(left, 140, -170, false) -- Drop reads final native position even without another OnUpdate.
 drop(grab)
 checkPosition(cross, 140, -170)
@@ -455,21 +485,34 @@ roster("party", "party1", "party2", "party3", "party4")
 checkShown("player", "party1", "party2", "party3", "party4")
 checkEmpty(left)
 fire("SPELLS_CHANGED")
+local function checkHealthColor(card, r, g, b)
+    local health = card.bars[1]
+    local fill, depleted = health.barColor, health.textures[1].color
+    assert(fill[1] == r and fill[2] == g and fill[3] == b)
+    assert(depleted[1] > 0 and depleted[2] > 0 and depleted[3] > 0)
+end
 for unit, card in pairs(cards) do
     local unitData = data[unit]
-    local name, target = card.labels[1], card.labels[2]
-    local health, mana = card.bars[1], card.bars[2]
+    local health = card.bars[1]
+    local name, target = health.labels[1], health.labels[2]
+    local rangeFrame, mana = health.range, health.bars[1]
     assert(name.text == unitData.name and target.alphaInput[1] == unitData.compared)
-    local range = card.range.labels[1].alphaInput
+    local range = rangeFrame.labels[1].alphaInput
     if unit == "player" then
-        assert(card.range.alphaInput[1] == false)
+        assert(rangeFrame.alphaInput[1] == false)
     else
-        assert(card.range.alphaInput[1] == unitData.checked)
+        assert(rangeFrame.alphaInput[1] == unitData.checked)
         assert(range[1] == unitData.inRange and range[2] == 0 and range[3] == 1)
     end
     assert(health.max == unitData.maxHP and health.value == unitData.hp)
-    assert(mana.shown and mana.max == unitData.maxMP and mana.value == unitData.mp and health.height > mana.height)
-    assert(target.textColor[1] > card.range.labels[1].textColor[1])
+    assert(mana.shown and mana.max == unitData.maxMP and mana.value == unitData.mp and mana.height == 3)
+    assert(mana.points.BOTTOMLEFT[2] == health and mana.points.BOTTOMRIGHT[2] == health)
+    local tl, br = health.points.TOPLEFT, health.points.BOTTOMRIGHT
+    assert(tl[2] == card and tl[4] == 1 and tl[5] == -1 and br[2] == card and br[4] == -1 and br[5] == 1)
+    assert(name.point[1] == "CENTER" and name.justify == "CENTER" and name.fontFlags == "OUTLINE" and not name.wrap
+        and name.width < card.size[1])
+    assert(target.textColor[1] > rangeFrame.labels[1].textColor[1])
+    checkHealthColor(card, 0.20, 0.70, 0.35)
     assert(card.debuffs.refreshes == 3, "refresh each aura container once per roster or spell event")
     card.scripts.OnEnter(card)
     assert(GameTooltip.shown and GameTooltip.unit == unit)
@@ -477,21 +520,35 @@ for unit, card in pairs(cards) do
     assert(not GameTooltip.shown)
 end
 -- Unit events update only the card for that token.
-local party1, party2 = cards.party1, cards.party2
+local health1, health2 = cards.party1.bars[1], cards.party2.bars[1]
 data.party1.dead, data.party2.dead, data.party2.powerType = true, true, 1
 fire("UNIT_HEALTH", "party2")
-assert(party1.labels[3].text == "" and party2.labels[3].text == "Dead" and not party2.bars[2].shown)
+assert(health1.labels[3].text == "" and health2.labels[3].text == "Dead" and not health2.bars[1].shown)
 data.party2.connected = false
 fire("UNIT_CONNECTION", "party2")
-assert(party2.labels[3].text == "Offline")
+assert(health2.labels[3].text == "Offline")
 hasTarget = false
 fire("PLAYER_TARGET_CHANGED")
-for _, card in pairs(cards) do assert(card.labels[2].alphaInput[1] == false) end
+for _, card in pairs(cards) do assert(card.bars[1].labels[2].alphaInput[1] == false) end
+
+assert(combat and namespace.setPreference("healthColor", "class"))
+namespace.refreshHealthColors()
+checkHealthColor(cards.player, 1, 1, 1)
+checkHealthColor(cards.party1, 0.25, 0.78, 0.92)
+for _, unit in ipairs({ "party2", "party3", "party4" }) do checkHealthColor(cards[unit], 0.20, 0.70, 0.35) end
+assert(namespace.setPreference("healthColor", "default"))
+namespace.refreshHealthColors()
+checkHealthColor(cards.party1, 0.20, 0.70, 0.35)
+assert(namespace.setPreference("healthColor", "class"))
+namespace.refreshHealthColors()
+data.party1.class = secretClass
+fire("UNIT_NAME_UPDATE", "party1")
+checkHealthColor(cards.party1, 0.20, 0.70, 0.35)
 
 roster("party", "party2", "party4")
 checkShown("player", "party2", "party4")
 checkEmpty(left, 2, 4)
-party2.scripts.OnEnter(party2)
+cards.party2.scripts.OnEnter(cards.party2)
 roster("raid", "party1", "party2", "party3", "party4")
 checkShown()
 assert(not GameTooltip.shown)
@@ -499,7 +556,7 @@ checkEmpty(left)
 roster("solo")
 checkShown()
 checkEmpty(left)
-assert(party2.point[4] == seats.party2[1] and party2.attrs.unit == "party2", "changing roster must not reseat cards")
+assert(cards.party2.point[4] == seats.party2[1] and cards.party2.attrs.unit == "party2", "changing roster must not reseat cards")
 
 mode("all")
 assert(SLASH_PADREUNITFRAMES1 == "/padreuf")
@@ -523,9 +580,7 @@ assert(messages[2]:find("unsupported-layout", 1, true))
 PadreGetRaidSeatSnapshot = function()
     return { L3 = { "player", false, "raid2", false, false }, R3 = { "raid5", false, false, false, false } }
 end
-local secretName = opaque()
 UnitName = function(unit) return unit == "raid2" and secretName or unit end
-issecretvalue = function(value) return value == secretName end
 mode("seats")
 assert(messages[3]:find("L3 center=player:player up=- right=raid2 down=- left=-", 1, true))
 assert(messages[4]:find("R3 center=raid5:raid5 up=- right=- down=- left=-", 1, true))
@@ -551,22 +606,38 @@ checkPosition(cross, 140, -170)
 checkPosition(movers[2], 550, -220)
 assert(not movers[2].shown and not grid.shown and namespace.auras.getMode() == "off")
 assert(namespace.preferences.showWhenSolo and namespace.preferences.emptySeats == "hide" and persisted.preserved)
+assert(namespace.preferences.healthColor == namespace.HealthColor.CLASS)
 for _, card in pairs(buttons) do
     assert(not card.debuffs.enabled and card.shown == (card.attrs.unit == "player"))
+    if card.shown then checkHealthColor(card, 1, 1, 1) end
 end
 assert(PadreSettings == bindingSettings)
 
--- Keep old position and aura values, reject invalid prefs and right position without rewriting storage.
-local legacy = { debuffMode = "mine", position = { x = 70, y = -80 }, rightPosition = { x = math.huge, y = 0 },
-    emptySeats = "unknown", showWhenSolo = false }
+-- Keep both old anchors and aura values without rewriting storage.
+local legacy = { debuffMode = "mine", position = { x = 70, y = -80 }, rightPosition = { x = 628, y = -39 },
+    emptySeats = "unknown", showWhenSolo = false, healthColor = "unknown" }
+local legacyLeft, legacyRight = legacy.position, legacy.rightPosition
 PadreUnitFramesSettings = legacy
+GetBindingText = nil
 namespace = loadCompanion()
 fire("ADDON_LOADED", "Padre_UnitFrames")
 checkPosition(cross, 70, -80)
-checkPosition(movers[2], 698, -80)
+checkPosition(movers[2], 628, -39)
+assert(legacy.position == legacyLeft and legacy.rightPosition == legacyRight)
 assert(namespace.auras.getMode() == "mine" and namespace.preferences.emptySeats == "show"
     and namespace.preferences.showWhenSolo == false and legacy.emptySeats == "unknown" and legacy.showWhenSolo == false)
-assert(not namespace.setPreference("showWhenSolo", "true") and not namespace.setPreference("debuffMode", "unknown"))
+assert(namespace.preferences.healthColor == namespace.HealthColor.DEFAULT and legacy.healthColor == "unknown")
+assert(not namespace.setPreference("healthColor", "unknown") and not namespace.setPreference("showWhenSolo", "true")
+    and not namespace.setPreference("debuffMode", "unknown"))
+local ascii = { "+", "Up", "Right", "Down", "Left" }
+for _, mover in ipairs(movers) do
+    for i, placeholder in ipairs(mover.placeholders) do assert(placeholder.labels[1].text == ascii[i]) end
+end
+legacy.rightPosition = { x = math.huge, y = 0 }
+namespace = loadCompanion()
+fire("ADDON_LOADED", "Padre_UnitFrames")
+checkPosition(cross, 70, -80)
+checkPosition(movers[2], 394, -80)
 for _, card in pairs(buttons) do assert(not card.shown) end
 
 local function checkRightDefault(width, height, x, y, rx, ry)
@@ -581,9 +652,9 @@ local function checkRightDefault(width, height, x, y, rx, ry)
     namespace.cancelMove()
     assert(PadreUnitFramesSettings.position == position and not PadreUnitFramesSettings.rightPosition)
 end
-checkRightDefault(1366, 768, 377, -230, -251, -230) -- Right-edge legacy L3: R3 fits on the left.
-checkRightDefault(1024, 768, 0, -39, 206, -334) -- Neither horizontal side fits, so stagger down.
-checkRightDefault(1024, 550, 170, -120, -206, -271) -- Neither axis has a full gap; take the farther edges.
+checkRightDefault(1366, 768, 377, -230, 53, -230) -- Right-edge legacy L3: R3 fits on the left.
+checkRightDefault(768, 768, 0, -39, 230, -377) -- Neither horizontal side fits, so stagger down.
+checkRightDefault(768, 550, 80, -100, -230, -228) -- Neither axis has a full gap; take the farther edges.
 
 -- Resize after restore; the old R3 offset overlaps L3 once the client clamps L3.
 viewportWidth, viewportHeight = 1920, 768
@@ -591,12 +662,12 @@ local widePosition = { x = 620, y = -230 }
 PadreUnitFramesSettings = { position = widePosition }
 namespace = loadCompanion()
 fire("ADDON_LOADED", "Padre_UnitFrames")
-checkPosition(movers[2], -8, -230)
+checkPosition(movers[2], 296, -230)
 viewportWidth = 1366
-movers[1].nativeX = UIParent:GetCenter() + 377
+movers[1].nativeX = UIParent:GetCenter() + 529
 assert(namespace.toggleMove(settingsPane))
-checkPosition(movers[1], 377, -230)
-checkPosition(movers[2], -251, -230)
+checkPosition(movers[1], 529, -230)
+checkPosition(movers[2], 205, -230)
 namespace.cancelMove()
 assert(PadreUnitFramesSettings.position == widePosition and not PadreUnitFramesSettings.rightPosition)
 print("unit-frames proof: passed (two-cross layout, preferences, mocked API boundary and raid seat inspection)")

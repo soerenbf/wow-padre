@@ -1,11 +1,13 @@
 local _, ns = ...
 local auras, preferences = ns.auras, ns.preferences
-local cardWidth, cardHeight = 196, 60
-local crossWidth, crossHeight = 612, 279
--- Vertical gaps leave room for the native debuff row beneath each card.
+local cardSize, gap = 92, 16
+local pitch = cardSize + gap
+local crossWidth = cardSize + 2 * pitch
+local crossHeight = crossWidth + auras.rowDepth
 local seats = {
-    { "player", 0, -96, "•" }, { "party1", 0, 0, "↑" }, { "party2", 208, -96, "→" },
-    { "party3", 0, -192, "↓" }, { "party4", -208, -96, "←" },
+    { "player", 0, -pitch, "+" }, { "party1", 0, 0, "Up", "PADDUP" },
+    { "party2", pitch, -pitch, "Right", "PADDRIGHT" }, { "party3", 0, -2 * pitch, "Down", "PADDDOWN" },
+    { "party4", -pitch, -pitch, "Left", "PADDLEFT" },
 }
 local cross, movers, grid, editing, dragging, playerRule
 local cards = {}
@@ -19,54 +21,90 @@ local function refreshPlaceholders()
     end
 end
 
-local function makeBar(parent, top, height, r, g, b)
+local function makeBorder(frame, alpha)
+    local border = frame:CreateTexture(nil, "BACKGROUND")
+    border:SetAllPoints()
+    border:SetColorTexture(0.18, 0.18, 0.18, alpha)
+end
+
+local function makeLabel(parent, fontObject)
+    local label = parent:CreateFontString(nil, "OVERLAY", fontObject)
+    local font, size = label:GetFont()
+    label:SetFont(font, size, "OUTLINE")
+    return label
+end
+
+local function makeBar(parent)
     local bar = CreateFrame("StatusBar", nil, parent)
-    bar:SetPoint("TOPLEFT", parent, "TOPLEFT", 5, top)
-    bar:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -5, top)
-    bar:SetHeight(height)
     bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
-    bar:SetStatusBarColor(r, g, b)
     local track = bar:CreateTexture(nil, "BACKGROUND")
     track:SetAllPoints()
-    track:SetColorTexture(0.18, 0.18, 0.18, 1)
-    return bar
+    return bar, track
+end
+
+local function healthColor(unit)
+    if preferences.healthColor == ns.HealthColor.CLASS and RAID_CLASS_COLORS then
+        local _, class = UnitClass(unit)
+        if not (issecretvalue and issecretvalue(class)) and type(class) == "string" then
+            local color = RAID_CLASS_COLORS[class]
+            if color then return color.r, color.g, color.b end
+        end
+    end
+    return 0.20, 0.70, 0.35
+end
+
+function ns.refreshHealthColors()
+    for _, card in ipairs(cards) do card:UpdateHealthColor() end
 end
 
 local function makeCard(parent, unit, x, y)
     local card = CreateFrame("Button", "PadreUnitFrames" .. unit:gsub("^%l", string.upper), parent,
         "SecureUnitButtonTemplate")
     card:Hide()
-    card:SetSize(cardWidth, cardHeight)
+    card:SetSize(cardSize, cardSize)
     card:SetPoint("TOP", parent, "TOP", x, y)
     card:SetAttribute("unit", unit)
     card:SetAttribute("*type1", "target")
     card:SetAttribute("*type2", "togglemenu")
     card:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
-    local bg = card:CreateTexture(nil, "BACKGROUND")
-    bg:SetAllPoints()
-    bg:SetColorTexture(0.07, 0.08, 0.10, 0.96)
-    local name = card:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    name:SetPoint("TOPLEFT", 5, -5)
-    name:SetWidth(135)
-    name:SetJustifyH("LEFT")
-    local target = card:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    target:SetPoint("TOPRIGHT", -5, -6)
+    makeBorder(card, 1)
+    local health, depleted = makeBar(card)
+    health:SetPoint("TOPLEFT", card, "TOPLEFT", 1, -1)
+    health:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -1, 1)
+    function card:UpdateHealthColor()
+        if not self:IsShown() then return end
+        local r, g, b = healthColor(unit)
+        health:SetStatusBarColor(r, g, b)
+        depleted:SetColorTexture(0.14 + 0.16 * r, 0.14 + 0.16 * g, 0.14 + 0.16 * b, 1)
+    end
+
+    local mana, manaTrack = makeBar(health)
+    mana:SetPoint("BOTTOMLEFT", health, "BOTTOMLEFT")
+    mana:SetPoint("BOTTOMRIGHT", health, "BOTTOMRIGHT")
+    mana:SetHeight(3)
+    mana:SetStatusBarColor(0.25, 0.50, 0.95)
+    manaTrack:SetColorTexture(0.16, 0.19, 0.25, 1)
+    local manaType = Enum.PowerType.Mana
+
+    local name = makeLabel(health, "GameFontHighlight")
+    name:SetPoint("CENTER")
+    name:SetWidth(cardSize - 8)
+    name:SetJustifyH("CENTER")
+    name:SetWordWrap(false)
+    local target = makeLabel(health, "GameFontNormalSmall")
+    target:SetPoint("TOP", 0, -5)
     target:SetTextColor(1, 0.83, 0.34)
     target:SetText("TARGET")
-    local state = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    state:SetPoint("BOTTOMLEFT", 5, 4)
+    local state = makeLabel(health, "GameFontHighlightSmall")
+    state:SetPoint("BOTTOM", 0, 20)
 
-    local range = CreateFrame("Frame", nil, card)
+    local range = CreateFrame("Frame", nil, health)
     range:SetAllPoints()
-    local rangeText = range:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    rangeText:SetPoint("BOTTOMRIGHT", -5, 4)
+    local rangeText = makeLabel(range, "GameFontHighlightSmall")
+    rangeText:SetPoint("BOTTOM", 0, 7)
     rangeText:SetTextColor(0.69, 0.80, 0.94)
     rangeText:SetText("Out of range")
-
-    local health = makeBar(card, -22, 19, 0.20, 0.70, 0.35)
-    local mana = makeBar(card, -44, 3, 0.25, 0.50, 0.95)
-    local manaType = Enum.PowerType.Mana
 
     local debuffs = auras.attach(card, unit)
 
@@ -95,6 +133,7 @@ local function makeCard(parent, unit, x, y)
         -- Forward potentially secret values to native display methods without inspecting them.
         local unitName = UnitName(unit)
         name:SetText(unitName)
+        card:UpdateHealthColor()
         health:SetMinMaxValues(0, UnitHealthMax(unit))
         health:SetValue(UnitHealth(unit))
         local usesMana = UnitPowerType(unit) == manaType
@@ -146,7 +185,7 @@ local function makeGrid()
     local lines = {}
     local function layout(self, width, height)
         if not self:IsShown() then return end
-        local spacing, count = 32, 0
+        local spacing, count = pitch / 4, 0
         for axis = 1, 2 do
             local extent = math.floor((axis == 1 and width or height) / (2 * spacing))
             for i = -extent, extent do
@@ -190,11 +229,11 @@ local function defaultRight(x, y)
     local edge, bottom = math.max(0, (width - crossWidth) / 2), math.min(0, crossHeight - height)
     -- Compare against L3's visible bounds without changing its saved anchor.
     x, y = math.max(-edge, math.min(edge, x)), math.max(bottom, math.min(0, y))
-    local step = crossWidth + 16
+    local step = crossWidth + gap
     if x + step <= edge then return x + step, y end
     if x - step >= -edge then return x - step, y end
 
-    step = crossHeight + 16
+    step = crossHeight + gap
     if y - step >= bottom then return edge, y - step end
     if y + step <= 0 then return edge, y + step end
     return x > 0 and -edge or edge, y - bottom > -y and bottom or 0
@@ -308,6 +347,21 @@ function ns.toggleMove(settings)
     return true
 end
 
+local function seatLabel(fallback, key)
+    local text = key and GetBindingText and GetBindingText(key, 1)
+    -- Only use native inline icons; plain key names and Unicode may not fit or render.
+    if type(text) == "string" and (text:find("|A[^|]+|a") or text:find("|T[^|]+|t")) then return text end
+    return fallback
+end
+
+local function refreshSeatLabels()
+    if not movers then return end
+    for i, seat in ipairs(seats) do
+        local text = seatLabel(seat[4], seat[5])
+        for _, mover in ipairs(movers) do mover.placeholders[i].symbol:SetText(text) end
+    end
+end
+
 local function makeMover(stick, onMove)
     -- Detached from secure cards, so it can stop and hide edit overlays during lockdown.
     local mover = CreateFrame("Frame", nil, UIParent)
@@ -318,15 +372,17 @@ local function makeMover(stick, onMove)
     mover.placeholders, mover.grabs = {}, {}
     for i, seat in ipairs(seats) do
         local placeholder = CreateFrame("Frame", nil, mover)
-        placeholder:SetSize(cardWidth, cardHeight)
+        placeholder:SetSize(cardSize, cardSize)
         placeholder:SetPoint("TOP", mover, "TOP", seat[2], seat[3])
         placeholder:EnableMouse(false)
-        local bg = placeholder:CreateTexture(nil, "BACKGROUND")
-        bg:SetAllPoints()
-        bg:SetColorTexture(0.35, 0.35, 0.35, 0.47)
+        makeBorder(placeholder, 0.6)
+        local bg = placeholder:CreateTexture(nil, "ARTWORK")
+        bg:SetPoint("TOPLEFT", placeholder, "TOPLEFT", 1, -1)
+        bg:SetPoint("BOTTOMRIGHT", placeholder, "BOTTOMRIGHT", -1, 1)
+        bg:SetColorTexture(0.35, 0.35, 0.35, 0.35)
         local symbol = placeholder:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
         symbol:SetPoint("CENTER")
-        symbol:SetText(seat[4])
+        placeholder.symbol = symbol
         mover.placeholders[i] = placeholder
 
         local grab = CreateFrame("Frame", nil, mover)
@@ -376,10 +432,12 @@ local function makeCross()
     movers[2]:Hide()
     grid = makeGrid()
     restorePositions()
+    refreshSeatLabels()
     ns.refreshVisibility()
 end
 
 events:RegisterEvent("ADDON_LOADED")
+events:RegisterEvent("GAME_PAD_ACTIVE_CHANGED")
 events:RegisterEvent("PLAYER_REGEN_DISABLED")
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("GROUP_ROSTER_UPDATE")
@@ -394,7 +452,10 @@ events:SetScript("OnEvent", function(self, event, addon)
         if not cross then makeCross(); return end
         restorePositions()
         ns.refreshVisibility()
+    elseif event == "GAME_PAD_ACTIVE_CHANGED" then
+        refreshSeatLabels()
     else
+        if event == "PLAYER_ENTERING_WORLD" then refreshSeatLabels() end
         if event == "PLAYER_REGEN_DISABLED" or InCombatLockdown() then ns.cancelMove() end
         refreshPlaceholders()
     end

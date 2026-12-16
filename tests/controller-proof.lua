@@ -1014,8 +1014,9 @@ function companion.cancelMove()
     editing = false
     companion.onMoveChanged(false)
 end
-local visibilityChanges = 0
+local visibilityChanges, colorChanges = 0, 0
 function companion.refreshVisibility() visibilityChanges = visibilityChanges + 1 end
+function companion.refreshHealthColors() colorChanges = colorChanges + 1 end
 PadreUnitFramesSettings = nil
 assert(loadfile("Padre_UnitFrames/src/preferences.lua"))("Padre_UnitFrames", companion)
 assert(loadfile("Padre_UnitFrames/src/auras.lua"))("Padre_UnitFrames", companion)
@@ -1035,6 +1036,7 @@ local applied
 uiNamespace.configUI.showSettings(function(settings) applied = settings; return true end)
 local tabWindow = frames.PadreSettingsWindow
 local dropdown, empty = frames.PadreUnitFramesDebuffDropdown, frames.PadreUnitFramesEmptySeatsDropdown
+local healthColor = frames.PadreUnitFramesHealthColorDropdown
 local tabs, tabSave, close, move, solo = {}, nil, nil, nil, nil
 local tip = {}
 GameTooltip = tip
@@ -1115,6 +1117,13 @@ assert(PadreUnitFramesSettings.emptySeats == "hide" and empty.text == "Hide" and
 options = {}
 empty.initialize()
 assert(not options[1].checked and options[2].checked)
+options = {}
+healthColor.initialize()
+assert(healthColor.text == "Default" and #options == 2 and options[1].text == "Default" and options[1].checked)
+assert(options[2].text == "Class color" and not options[2].checked)
+options[2].func()
+assert(PadreUnitFramesSettings.healthColor == "class" and healthColor.text == "Class color")
+assert(colorChanges == 1 and visibilityChanges == 3, "health color must not reconfigure visibility")
 local function checkWindowCancels(hideWindow)
     move.scripts.OnClick()
     assert(move.text == "Lock")
@@ -1153,6 +1162,6 @@ tabSave.scripts.OnClick()
 assert(applied and PadreSettings == applied and PadreSettings.PAD1.base == 139 and not tabWindow.shown)
 assert(PadreUnitFramesSettings.debuffMode == "off" and companion.auras.getMode() == "off", "binding save must not overwrite companion settings")
 assert(PadreUnitFramesSettings.position == savedPosition and PadreUnitFramesSettings.showWhenSolo == false
-    and PadreUnitFramesSettings.emptySeats == "hide")
+    and PadreUnitFramesSettings.emptySeats == "hide" and PadreUnitFramesSettings.healthColor == "class")
 
-print("controller-proof: passed (routing, raid, bindings and companion selector)")
+print("controller-proof: passed (routing, raid, bindings and companion selectors)")
