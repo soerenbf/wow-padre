@@ -30,10 +30,18 @@ format = string.format
 SlashCmdList = {}
 
 local permanent, temporary, frames, allFrames
+local function notifyVisibility(frame, visible)
+    local handler = frame.scripts[visible and "OnShow" or "OnHide"]
+    if handler then handler(frame) end
+    for _, child in ipairs(frame.children) do
+        if child.shown then notifyVisibility(child, visible) end
+    end
+end
 function CreateFrame(_, name, parent, template)
     assert(not combat or template ~= "SecureRaidGroupHeaderTemplate", "raid header created during lockdown")
-    local frame = { attrs = {}, refs = {}, template = template, parent = parent, scripts = {} }
+    local frame = { attrs = {}, refs = {}, template = template, parent = parent, scripts = {}, children = {}, shown = true }
     allFrames[#allFrames + 1] = frame
+    if parent then parent.children[#parent.children + 1] = frame end
     function frame:SetAttribute(key, value)
         self.attrs[key] = value
     end
@@ -71,10 +79,15 @@ function CreateFrame(_, name, parent, template)
     function frame:SetAlpha(alpha) self.alpha = alpha end
     function frame:SetPoint(...) self.point = { ... } end
     function frame:SetAllPoints(...) end
-    function frame:Hide() self.shown = false end
-    function frame:Show() self.shown = true; if self.scripts.OnShow then self.scripts.OnShow(self) end end
-    function frame:SetShown(value) if value then self:Show() else self:Hide() end end
-    function frame:IsVisible() return self.shown end
+    function frame:IsVisible() return self.shown and (not parent or parent:IsVisible()) end
+    function frame:SetShown(value)
+        local wasVisible = self:IsVisible()
+        self.shown = value
+        local visible = self:IsVisible()
+        if visible ~= wasVisible then notifyVisibility(self, visible) end
+    end
+    function frame:Hide() self:SetShown(false) end
+    function frame:Show() self:SetShown(true) end
     function frame:SetBindingClick(_, key, target, click) temporary[key] = { target, click } end
     function frame:ClearBindings()
         assert(self == frames.PadreProofInput.refs.held, "clear only the temporary binding owner")
@@ -987,8 +1000,20 @@ group = "party"
 unavailable("not-in-raid")
 
 -- Build a fresh editor with the optional companion and exercise the real dropdown callbacks.
-local beginMoveResult, moveRequests = true, 0
-local companion = { beginMove = function() moveRequests = moveRequests + 1; return beginMoveResult end }
+local toggleMoveResult, moveRequests, editing = true, 0, false
+local companion = {}
+function companion.toggleMove()
+    moveRequests = moveRequests + 1
+    if not toggleMoveResult then return false end
+    editing = not editing
+    companion.onMoveChanged(editing)
+    return true
+end
+function companion.cancelMove()
+    if not editing then return end
+    editing = false
+    companion.onMoveChanged(false)
+end
 PadreUnitFramesSettings = nil
 assert(loadfile("Padre_UnitFrames/src/auras.lua"))("Padre_UnitFrames", companion)
 assert(loadfile("Padre_UnitFrames/src/settings.lua"))("Padre_UnitFrames", companion)
@@ -1041,15 +1066,28 @@ tabs["Unit Frames"].scripts.OnClick()
 assert(dropdown.parent.shown and not tabSave.parent.shown and dropdown.text == "All dispellable")
 assert(move.parent == dropdown.parent)
 move.scripts.OnClick()
-assert(moveRequests == 1 and tabWindow.shown and dropdown.parent.shown, "Move must leave settings open")
-beginMoveResult = false
-move.scripts.OnClick()
-assert(moveRequests == 2 and tabWindow.shown)
+assert(moveRequests == 1 and move.text == "Lock" and tabWindow.shown and dropdown.parent.shown, "Move must leave settings open")
 tabs.Bindings.scripts.OnClick()
 assert(tabSave.parent.shown and helpDraft:GetText() == "139" and harmDraft:GetText() == "2061"
     and tabWindow.focusEnabled:GetChecked() == focus, "Move must preserve unsaved binding drafts")
 assert(not applied and PadreSettings == bindingSettings, "Move must not save bindings")
+assert(not editing and move.text == "Move" and moveRequests == 1, "switching tabs must cancel without locking")
 tabs["Unit Frames"].scripts.OnClick()
+move.scripts.OnClick()
+assert(move.text == "Lock")
+move.scripts.OnClick()
+assert(move.text == "Move" and tabWindow.shown)
+move.scripts.OnClick()
+assert(move.text == "Lock")
+editing = false
+companion.onMoveChanged(false) -- Combat or raid interruption arrives without a button click.
+assert(move.text == "Move" and tabWindow.shown and dropdown.parent.shown)
+toggleMoveResult = false
+move.scripts.OnClick()
+assert(moveRequests == 5 and move.text == "Move" and tabWindow.shown)
+toggleMoveResult = true
+assert(helpDraft:GetText() == "139" and harmDraft:GetText() == "2061" and tabWindow.focusEnabled:GetChecked() == focus
+    and not applied and PadreSettings == bindingSettings, "Lock and interruption must preserve binding drafts")
 dropdown.initialize()
 assert(#options == 3 and options[1].text == "All dispellable" and options[1].checked)
 assert(options[2].text == "Only what I can dispel" and options[3].text == "None")
@@ -1060,20 +1098,33 @@ assert(PadreUnitFramesSettings.debuffMode == "off" and dropdown.text == "None")
 companion.auras.setMode("all")
 assert(dropdown.text == "All dispellable", "shortcut changes must refresh the selector")
 options[3].func()
-close.scripts.OnClick()
-assert(not tabWindow.shown and PadreUnitFramesSettings.debuffMode == "off")
-uiNamespace.configUI.showSettings(function() error("unexpected callback") end)
-assert(tabWindow.shown and dropdown.parent.shown and not tabSave.parent.shown)
-tabs.Bindings.scripts.OnClick()
-assert(tabSave.parent.shown and not dropdown.parent.shown)
-assert(tabWindow.padEnabled and UISpecialFrames[#UISpecialFrames] == tabWindow:GetName())
+local function checkWindowCancels(hideWindow)
+    move.scripts.OnClick()
+    assert(move.text == "Lock")
+    hideWindow()
+    assert(not tabWindow.shown and dropdown.parent.shown and not dropdown.parent:IsVisible())
+    assert(not editing and move.text == "Move", "hiding the window must cancel the move")
+    uiNamespace.configUI.showSettings(function() error("unexpected callback") end)
+    assert(dropdown.parent:IsVisible() and not tabSave.parent.shown and move.text == "Move")
+end
+checkWindowCancels(close.scripts.OnClick)
+assert(PadreUnitFramesSettings.debuffMode == "off")
+checkWindowCancels(function()
+    local specialFrame = UISpecialFrames[#UISpecialFrames]
+    assert(tabWindow:GetName() == specialFrame)
+    frames[specialFrame]:Hide() -- Simulate native Escape closing the registered window.
+end)
+assert(tabWindow.padEnabled)
 tabWindow.scripts.OnGamePadButtonDown(tabWindow, "PAD1")
 assert(tabWindow.propagate and tabWindow.shown)
-tabWindow.scripts.OnGamePadButtonDown(tabWindow, "PAD2")
-assert(not tabWindow.propagate and tabWindow.shown)
-tabWindow.scripts.OnGamePadButtonUp(tabWindow, "PAD2")
-assert(not tabWindow.propagate and not tabWindow.shown)
-uiNamespace.configUI.showSettings(function() error("unexpected callback") end)
+checkWindowCancels(function()
+    tabWindow.scripts.OnGamePadButtonDown(tabWindow, "PAD2")
+    assert(not tabWindow.propagate and tabWindow.shown)
+    tabWindow.scripts.OnGamePadButtonUp(tabWindow, "PAD2")
+    assert(not tabWindow.propagate)
+end)
+tabs.Bindings.scripts.OnClick()
+assert(tabSave.parent.shown and not dropdown.parent.shown)
 local box = tabWindow.boxes.PAD1.base
 box.scripts.OnEscapePressed(box)
 assert(not tabWindow.shown)

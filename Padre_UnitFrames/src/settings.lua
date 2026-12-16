@@ -34,11 +34,17 @@ function auras.buildSettings(parent)
     move:SetPoint("TOP", dropdown, "BOTTOM", 0, -16)
     move:SetText("Move")
     move:SetScript("OnClick", function()
-        if not ns.beginMove() then
+        if not ns.toggleMove(parent) then
             print("Padre Unit Frames: move is available solo or in a party, outside combat.")
         end
     end)
     local moveHelp = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     moveHelp:SetPoint("TOP", move, "BOTTOM", 0, -8)
-    moveHelp:SetText("Drag the handle to place the preview. Right-click it to cancel.")
+    moveHelp:SetText("Drag your own card, then click Lock.")
+    moveHelp:Hide()
+    ns.onMoveChanged = function(editing)
+        move:SetText(editing and "Lock" or "Move")
+        moveHelp:SetShown(editing)
+    end
+    parent:SetScript("OnHide", ns.cancelMove)
 end

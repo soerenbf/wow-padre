@@ -1,5 +1,6 @@
 local _, ns = ...
 local auras = ns.auras
+local cardWidth, cardHeight, selfTop = 196, 60, -96
 
 local function makeBar(parent, top, height, r, g, b)
     local bar = CreateFrame("StatusBar", nil, parent)
@@ -18,7 +19,7 @@ local function makeCard(parent, unit, x, y)
     local card = CreateFrame("Button", "PadreUnitFrames" .. unit:gsub("^%l", string.upper), parent,
         "SecureUnitButtonTemplate")
     card:Hide()
-    card:SetSize(196, 60)
+    card:SetSize(cardWidth, cardHeight)
     card:SetPoint("TOP", parent, "TOP", x, y)
     card:SetAttribute("unit", unit)
     card:SetAttribute("*type1", "target")
@@ -111,8 +112,43 @@ local function makeCard(parent, unit, x, y)
     RegisterStateDriver(card, "visibility", "[group:raid] hide; [@" .. unit .. ",exists] show; hide")
 end
 
-local cross, mover, dragging
+local cross, mover, grab, grid, dragging
 local events = CreateFrame("Frame")
+
+local function makeGrid()
+    local frame = CreateFrame("Frame", nil, UIParent)
+    frame:SetAllPoints(UIParent)
+    frame:SetFrameStrata("BACKGROUND")
+    frame:EnableMouse(false)
+    frame:Hide()
+    local lines = {}
+    local function layout(self, width, height)
+        if not self:IsShown() then return end
+        local spacing, count = 32, 0
+        for axis = 1, 2 do
+            local extent = math.floor((axis == 1 and width or height) / (2 * spacing))
+            for i = -extent, extent do
+                count = count + 1
+                local line = lines[count] or self:CreateTexture(nil, "ARTWORK")
+                lines[count] = line
+                if axis == 1 then
+                    line:SetPoint("CENTER", self, "CENTER", i * spacing, 0)
+                    line:SetSize(1, height)
+                else
+                    line:SetPoint("CENTER", self, "CENTER", 0, i * spacing)
+                    line:SetSize(width, 1)
+                end
+                line:SetColorTexture(1, 1, 1, i == 0 and 0.23 or 0.11)
+                line:Show()
+            end
+        end
+        for i = count + 1, #lines do lines[i]:Hide() end
+    end
+    frame:SetScript("OnSizeChanged", layout)
+    frame:SetScript("OnShow", function(self) layout(self, self:GetSize()) end)
+    return frame
+end
+
 local function placeCross(x, y)
     cross:ClearAllPoints()
     cross:SetPoint("TOP", UIParent, "TOP", x, y)
@@ -134,41 +170,58 @@ local function screenOffsets(frame)
 end
 
 local function followMover()
-    if InCombatLockdown() then return end
+    if InCombatLockdown() or IsInRaid() then return end
     local x, y = screenOffsets(mover)
     if x then placeCross(x, y) end
     return x, y
 end
 
+local function stopDrag()
+    dragging = false
+    mover:StopMovingOrSizing()
+    mover:SetScript("OnUpdate", nil)
+end
+
 local function finishMove(save)
-    if dragging then
-        dragging = false
-        mover:StopMovingOrSizing()
-        mover:SetScript("OnUpdate", nil)
-        if InCombatLockdown() then
-            events:RegisterEvent("PLAYER_REGEN_ENABLED")
+    if dragging then stopDrag() end
+    if InCombatLockdown() then
+        events:RegisterEvent("PLAYER_REGEN_ENABLED")
+    else
+        local x, y
+        if save then x, y = followMover() end
+        if x then
+            if type(PadreUnitFramesSettings) ~= "table" then PadreUnitFramesSettings = {} end
+            PadreUnitFramesSettings.position = { x = x, y = y }
         else
-            local x, y
-            if save and not IsInRaid() then x, y = followMover() end
-            if x then
-                if type(PadreUnitFramesSettings) ~= "table" then PadreUnitFramesSettings = {} end
-                PadreUnitFramesSettings.position = { x = x, y = y }
-            else
-                restorePosition()
-            end
+            restorePosition()
         end
     end
     mover:Hide()
+    grid:Hide()
+    if ns.onMoveChanged then ns.onMoveChanged(false) end
 end
 
-function ns.beginMove()
-    if InCombatLockdown() or not cross or IsInRaid() then return false end
-    if not mover:IsShown() then
+function ns.cancelMove()
+    if mover and mover:IsShown() then finishMove(false) end
+end
+
+function ns.toggleMove(settings)
+    if InCombatLockdown() or not mover or IsInRaid() then
+        ns.cancelMove()
+        return false
+    end
+    if mover:IsShown() then
+        finishMove(true)
+    else
         local x, y = screenOffsets(cross)
         if not x then return false end
         mover:ClearAllPoints()
         mover:SetPoint("TOP", UIParent, "TOP", x, y)
+        -- Let the card be grabbed over the backdrop while keeping Lock and the dropdown above it.
+        grab:SetFrameLevel(settings:GetFrameLevel())
         mover:Show()
+        grid:Show()
+        if ns.onMoveChanged then ns.onMoveChanged(true) end
     end
     return true
 end
@@ -179,36 +232,40 @@ local function makeCross()
     cross:SetClampedToScreen(true)
     restorePosition()
     -- Vertical gaps leave room for the native debuff row beneath each card.
-    makeCard(cross, "player", 0, -96)
+    makeCard(cross, "player", 0, selfTop)
     makeCard(cross, "party1", 0, 0)
-    makeCard(cross, "party2", 208, -96)
+    makeCard(cross, "party2", 208, selfTop)
     makeCard(cross, "party3", 0, -192)
-    makeCard(cross, "party4", -208, -96)
+    makeCard(cross, "party4", -208, selfTop)
 
     -- Keep native dragging detached so it can stop immediately when combat locks the cross.
     mover = CreateFrame("Frame", nil, UIParent)
-    mover:SetSize(612, 279)
+    mover:SetSize(cross:GetSize())
     mover:SetClampedToScreen(true)
     mover:SetMovable(true)
-    -- Keep the drag handle above the settings window without closing the editor.
-    mover:SetFrameStrata("FULLSCREEN_DIALOG")
+    mover:SetFrameStrata("DIALOG")
     mover:Hide()
-    local handle = CreateFrame("Button", nil, mover, "UIPanelButtonTemplate")
-    handle:SetSize(112, 24)
-    handle:SetPoint("BOTTOMLEFT", mover, "TOP", 106, -92)
-    handle:SetText("Drag to move")
-    handle:RegisterForDrag("LeftButton")
-    handle:RegisterForClicks("RightButtonUp")
-    handle:SetScript("OnClick", function() finishMove(false) end)
-    handle:SetScript("OnDragStart", function()
+    grid = makeGrid()
+
+    grab = CreateFrame("Frame", nil, mover)
+    grab:SetSize(cardWidth, cardHeight)
+    grab:SetPoint("TOP", mover, "TOP", 0, selfTop)
+    grab:EnableMouse(true)
+    local highlight = grab:CreateTexture(nil, "OVERLAY")
+    highlight:SetAllPoints()
+    highlight:SetColorTexture(0.4, 0.65, 1, 0.18)
+    grab:RegisterForDrag("LeftButton")
+    grab:SetScript("OnDragStart", function()
         if not InCombatLockdown() and not IsInRaid() and mover:IsShown() and not dragging then
             dragging = true
             mover:StartMoving()
             mover:SetScript("OnUpdate", followMover)
         end
     end)
-    handle:SetScript("OnDragStop", function()
-        if dragging then finishMove(true) end
+    grab:SetScript("OnDragStop", function()
+        if not dragging then return end
+        stopDrag()
+        followMover()
     end)
 end
 
