@@ -28,6 +28,7 @@ function GetTime() return 1 end
 function InCombatLockdown() return combat end
 format = string.format
 SlashCmdList = {}
+PartyFrame = setmetatable({}, { __index = function() error("Padre without companion accessed stock party frames") end })
 
 local permanent, temporary, frames, allFrames
 local function notifyVisibility(frame, visible)
@@ -76,7 +77,9 @@ function CreateFrame(_, name, parent, template)
     function frame:GetChecked() return self.checked end
     function frame:GetText() return self.text or "" end
     function frame:CreateFontString() return CreateFrame("FontString") end
-    if template == "UISliderTemplateWithLabels" then
+    if template == "UICheckButtonTemplate" then
+        frame.Text = frame:CreateFontString()
+    elseif template == "UISliderTemplateWithLabels" then
         frame.Text, frame.Low, frame.High = frame:CreateFontString(), frame:CreateFontString(), frame:CreateFontString()
         function frame:SetMinMaxValues() end
         function frame:SetValueStep() end
@@ -231,6 +234,7 @@ end
 -- UI saves all 16 shared slots atomically; combat leaves both saved and protected values unchanged.
 SlashCmdList.PADRE("")
 local window = assert(frames.PadreSettingsWindow)
+assert(not frames.PadreUnitFramesDebuffDropdown and not PadreUnitFramesSettings, "standalone Padre keeps the original editor")
 local dropField = window.boxes.PAD1.base
 local harmField = window.harmBoxes.PAD1.base
 assert(window.highestRank:GetChecked() and not window.focusEnabled:GetChecked())
@@ -1021,8 +1025,9 @@ function companion.cancelMove()
     editing = false
     companion.onMoveChanged(false)
 end
-local visibilityChanges, colorChanges = 0, 0
+local visibilityChanges, colorChanges, partyChanges = 0, 0, 0
 function companion.refreshVisibility() visibilityChanges = visibilityChanges + 1 end
+function companion.refreshPartyReplacement() partyChanges = partyChanges + 1 end
 function companion.refreshHealthColors() colorChanges = colorChanges + 1 end
 PadreUnitFramesSettings = nil
 assert(loadfile("Padre_UnitFrames/src/preferences.lua"))("Padre_UnitFrames", companion)
@@ -1044,7 +1049,7 @@ uiNamespace.configUI.showSettings(function(settings) applied = settings; return 
 local tabWindow = frames.PadreSettingsWindow
 local dropdown, empty = frames.PadreUnitFramesDebuffDropdown, frames.PadreUnitFramesEmptySeatsDropdown
 local healthColor = frames.PadreUnitFramesHealthColorDropdown
-local tabs, tabSave, close, move, solo = {}, nil, nil, nil, nil
+local tabs, tabSave, close, move, solo, replace = {}
 local tip = {}
 GameTooltip = tip
 function tip:SetOwner(owner) self.owner = owner end
@@ -1065,9 +1070,12 @@ for _, frame in ipairs(allFrames) do
     if frame.parent and frame.parent.parent == tabWindow and frame.text == "Save" then tabSave = frame end
     if frame.parent and frame.parent.parent == tabWindow and frame.text == "Close" then close = frame end
     if frame.parent and frame.parent.parent == tabWindow and frame.text == "Move" then move = frame end
-    if frame.parent == dropdown.parent and frame.template == "UICheckButtonTemplate" then solo = frame end
+    if frame.parent == dropdown.parent and frame.template == "UICheckButtonTemplate" then
+        if frame.Text.text == "Show when solo" then solo = frame end
+        if frame.Text.text == "Replace Blizzard party frames" then replace = frame end
+    end
 end
-assert(tabs.Bindings and tabs["Unit Frames"] and tabSave and close and move and solo)
+assert(tabs.Bindings and tabs["Unit Frames"] and tabSave and close and move and solo and replace)
 local helpDraft, harmDraft = tabWindow.boxes.PAD1.base, tabWindow.harmBoxes.PAD1.base
 local focus = not tabWindow.focusEnabled:GetChecked()
 helpDraft:SetText("139")
@@ -1112,6 +1120,10 @@ companion.auras.setMode("all")
 assert(PadreUnitFramesSettings.debuffMode == "harmful" and dropdown.text == "All harmful", "alias must refresh the selector")
 options[3].func()
 assert(solo:GetChecked() == false and empty.text == "Show")
+assert(replace:GetChecked() == true and PadreUnitFramesSettings.replacePartyFrames == nil)
+replace:SetChecked(false)
+replace.scripts.OnClick(replace)
+assert(partyChanges == 1 and PadreUnitFramesSettings.replacePartyFrames == false and PadreSettings == bindingSettings)
 solo:SetChecked(true)
 solo.scripts.OnClick(solo)
 assert(PadreUnitFramesSettings.showWhenSolo == true)
@@ -1171,6 +1183,7 @@ tabSave.scripts.OnClick()
 assert(applied and PadreSettings == applied and PadreSettings.PAD1.base == 139 and not tabWindow.shown)
 assert(PadreUnitFramesSettings.debuffMode == "off" and companion.auras.getMode() == "off", "binding save must not overwrite companion settings")
 assert(PadreUnitFramesSettings.position == savedPosition and PadreUnitFramesSettings.showWhenSolo == false
-    and PadreUnitFramesSettings.emptySeats == "hide" and PadreUnitFramesSettings.healthColor == "class")
+    and PadreUnitFramesSettings.emptySeats == "hide" and PadreUnitFramesSettings.healthColor == "class"
+    and PadreUnitFramesSettings.replacePartyFrames == false)
 
 print("controller-proof: passed (routing, raid, bindings and companion selectors)")

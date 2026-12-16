@@ -7,9 +7,64 @@ local seats = {
 }
 local white = "Interface\\Buttons\\WHITE8X8"
 local cross, movers, grid, editing, dragging, playerRule
-local rightUsesDefault
+local rightUsesDefault, hiddenPartyFrame
 local cards = {}
 local events = CreateFrame("Frame")
+
+local function coversParty()
+    if not preferences.replacePartyFrames or not playerRule or editing or not IsInGroup() or IsInRaid()
+        or IsActiveBattlefieldArena() or not EditModeManagerFrame or EditModeManagerFrame:IsEditModeActive()
+        or not UnitExists("player") or not cards[1]:IsVisible() then return false end
+
+    local covered = 0
+    for i = 2, #seats do
+        if UnitExists(seats[i][1]) then
+            if not cards[i]:IsVisible() then return false end
+            covered = covered + 1
+        end
+    end
+    return covered > 0 and covered == GetNumSubgroupMembers()
+end
+
+function ns.refreshPartyReplacement()
+    if InCombatLockdown() then
+        events:RegisterEvent("PLAYER_REGEN_ENABLED")
+        return
+    end
+    -- A hidden HUD would postpone Blizzard's OnShow beyond the aura cleanup below.
+    if not UIParent:IsVisible() then return end
+    -- Forever 1.60.1.71427: CompactPartyFrame belongs to PartyFrame, not the actual raid container.
+    local frame = coversParty() and PartyFrame or nil
+    if frame and (not frame.PartyMemberFramePool or not CompactPartyFrame or CompactPartyFrame:GetParent() ~= frame) then
+        frame = nil
+    end
+    if hiddenPartyFrame and hiddenPartyFrame ~= frame then
+        local restore = hiddenPartyFrame
+        hiddenPartyFrame = nil
+        if not restore:IsShown() then
+            -- PartyFrame:OnShow replaces these pools; release their old icons first.
+            for member in restore.PartyMemberFramePool:EnumerateActive() do
+                if member.AuraFramePool then member.AuraFramePool:ReleaseAll() end
+                if member.PetFrame.AuraFramePool then member.PetFrame.AuraFramePool:ReleaseAll() end
+            end
+            restore:Show()
+            -- OnShow reassigns pooled legacy frames without updating their role icons.
+            for member in restore.PartyMemberFramePool:EnumerateActive() do
+                -- Leave secret role comparisons to native events.
+                if member:IsVisible() and not C_Secrets.ShouldUnitIdentityBeSecret(member:GetUnit()) then
+                    member:UpdateAssignedRoles()
+                end
+            end
+            if EditModeManagerFrame and EditModeManagerFrame:IsEditModeActive() then
+                restore:UpdateMagnetismRegistration()
+            end
+        end
+    end
+    if frame and frame:IsShown() then
+        hiddenPartyFrame = frame
+        frame:Hide()
+    end
+end
 
 local function refreshPlaceholders()
     if not movers then return end
@@ -149,6 +204,7 @@ local function makeCard(parent, unit)
     card:SetScript("OnHide", function()
         hideTooltip()
         refreshPlaceholders()
+        ns.refreshPartyReplacement()
     end)
 
     local function updateCard()
@@ -178,6 +234,7 @@ local function makeCard(parent, unit)
     card:SetScript("OnShow", function()
         updateCard()
         refreshPlaceholders()
+        ns.refreshPartyReplacement()
     end)
     local events = CreateFrame("Frame")
     events:SetScript("OnEvent", function(_, event)
@@ -325,6 +382,7 @@ function ns.refreshVisibility()
         end
     end
     refreshPlaceholders()
+    ns.refreshPartyReplacement()
 end
 
 local function followLeft(mover)
@@ -493,6 +551,7 @@ end
 local function makeCross()
     cross = CreateFrame("Frame", nil, UIParent)
     cross:SetClampedToScreen(true)
+    cross:SetScript("OnShow", ns.refreshPartyReplacement)
     for i, seat in ipairs(seats) do cards[i] = makeCard(cross, seat[1]) end
     movers = { makeMover("L3", followLeft), makeMover("R3") }
     movers[2]:Hide()
@@ -508,6 +567,9 @@ events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_REGEN_DISABLED")
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("GROUP_ROSTER_UPDATE")
+events:RegisterEvent("UPDATE_ACTIVE_BATTLEFIELD")
+EventRegistry:RegisterCallback("EditMode.Enter", ns.refreshPartyReplacement, events)
+EventRegistry:RegisterCallback("EditMode.Exit", ns.refreshPartyReplacement, events)
 events:SetScript("OnEvent", function(self, event, addon)
     if event == "ADDON_LOADED" then
         if addon ~= "Padre_UnitFrames" then return end
@@ -522,5 +584,6 @@ events:SetScript("OnEvent", function(self, event, addon)
     else
         if event == "PLAYER_REGEN_DISABLED" or InCombatLockdown() then ns.cancelMove() end
         refreshPlaceholders()
+        if event ~= "PLAYER_REGEN_DISABLED" then ns.refreshPartyReplacement() end
     end
 end)

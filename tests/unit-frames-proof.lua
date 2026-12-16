@@ -5,7 +5,8 @@ local unpack = table.unpack or unpack
 local combat, group, occupied = true, "solo", { player = true }
 local eventFrames, buttons = {}, {}
 local cross, movers, grid = nil, {}, nil
-local settingsPane, sliders
+local settingsPane, sliders, partyCheckbox
+local arena, editMode, editCallbacks, subgroupCount
 local nameFontSize = 12
 local function unprotected(self) assert(not combat or not (self.secure or self.protected), "protected mutation in combat") end
 local function widget()
@@ -53,6 +54,8 @@ local function widget()
         SetText = function(self, text) self.text = text end,
         SetAlphaFromBoolean = function(self, value, yes, no) self.alphaInput = { value, yes, no } end,
         IsShown = function(self) return self.shown end,
+        IsVisible = function(self) return self.shown and (not self.parent or self.parent:IsVisible()) end,
+        GetParent = function(self) return self.parent end,
         SetShown = function(self, flag)
             unprotected(self)
             if flag == self.shown then return end
@@ -82,8 +85,8 @@ settingsPane.GetFrameLevel = function() return 5 end
 function UIDropDownMenu_SetWidth() end
 function UIDropDownMenu_Initialize() end
 function UIDropDownMenu_SetText() end
-local viewportWidth, viewportHeight = 2400, 768
-UIParent = { GetCenter = function() return viewportWidth / 2, viewportHeight / 2 end,
+local viewportWidth, viewportHeight, hudVisible = 2400, 768, true
+UIParent = { GetCenter = function() return viewportWidth / 2, viewportHeight / 2 end, IsVisible = function() return hudVisible end,
     GetTop = function() return viewportHeight end, GetSize = function() return viewportWidth, viewportHeight end }
 Enum = { PowerType = { Mana = 0 }, CustomAuraButtonDispelTypeTextureStyle = { BorderWithIcon = 1 } }
 AnchorUtil = { FlowDirection = { Right = 1, Left = -1, Down = -1, Up = 1 }, FlowLayoutAxis = { Horizontal = 1 } }
@@ -92,8 +95,18 @@ SlashCmdList = {}
 function InCombatLockdown() return combat end
 function IsInRaid() return group == "raid" end
 function IsInGroup() return group ~= "solo" end
+function IsActiveBattlefieldArena() return arena end
+function GetNumSubgroupMembers()
+    if subgroupCount then return subgroupCount end
+    local count = 0
+    for unit in pairs(occupied) do if unit ~= "player" then count = count + 1 end end
+    return count
+end
+EditModeManagerFrame = { IsEditModeActive = function() return editMode end }
+EventRegistry = { RegisterCallback = function(_, event, callback) editCallbacks[event] = callback end }
 function CreateFrame(kind, name, parent, template)
     local frame = widget()
+    if parent == cross and cross then frame.parent = cross end
     if template == "SecureUnitButtonTemplate" then
         assert(kind == "Button" and not combat and name and not buttons[name])
         assert(parent == cross and cross ~= UIParent)
@@ -158,7 +171,9 @@ function CreateFrame(kind, name, parent, template)
         frame.SetValue = function(self, value) self.value = value end
     elseif kind == "Frame" and parent == UIParent then
         assert(not combat and not grid)
-        if not cross then cross = frame elseif #movers < 2 then movers[#movers + 1] = frame else grid = frame end
+        if not cross then
+            cross, frame.parent = frame, UIParent
+        elseif #movers < 2 then movers[#movers + 1] = frame else grid = frame end
     elseif kind == "Frame" and (parent == movers[1] or parent == movers[2]) and parent then
         assert(not combat and not parent.protected)
     elseif parent == settingsPane then
@@ -176,7 +191,13 @@ function CreateFrame(kind, name, parent, template)
                 self.scripts.OnValueChanged(self, value)
             end
         elseif kind == "CheckButton" then
-            frame.SetChecked = noop
+            frame.Text = widget()
+            frame.Text.SetText = function(self, text)
+                self.text = text
+                if text == "Replace Blizzard party frames" then partyCheckbox = frame end
+            end
+            frame.SetChecked = function(self, checked) self.checked = checked end
+            frame.GetChecked = function(self) return self.checked end
         end
     elseif kind == "Frame" and not parent then
         eventFrames[#eventFrames + 1] = frame
@@ -281,7 +302,7 @@ end
 
 local function loadCompanion()
     local namespace = {}
-    eventFrames, buttons = {}, {}
+    eventFrames, buttons, editCallbacks = {}, {}, {}
     cross, movers, grid = nil, {}, nil
     for line in io.lines("Padre_UnitFrames/Padre_UnitFrames.toc") do
         local file = line:match("^(%S+%.lua)$")
@@ -962,4 +983,158 @@ for _, card in pairs(buttons) do
     assert(card.bars[1].labels[1].fontSize == 11 and card.size[1] == 72)
     checkAuraLayout(card, 72)
 end
-print("unit-frames proof: passed (two-cross layout, 12/15-unit name clearance, preferences, native aura wiring, mocked display and raid seat inspection)")
+-- Stock compact party is a child of PartyFrame; actual raid frames are not.
+do
+    local stockParty, legacy, second, compact = widget(), widget(), widget(), widget()
+    local raidManager, raidContainer = widget(), widget()
+    PartyFrame, CompactPartyFrame, CompactRaidFrameManager, CompactRaidFrameContainer = stockParty, compact, raidManager, raidContainer
+    PlayerFrame, TargetFrame = widget(), widget()
+    for _, untouched in ipairs({ legacy, second, compact, raidManager, raidContainer, PlayerFrame, TargetFrame }) do
+        untouched.SetShown = function() error("replacement changed stock frame outside PartyFrame") end
+    end
+    stockParty.protected, stockParty.parent, compact.parent, raidContainer.parent = true, UIParent, stockParty, raidManager
+    compact.shown = false
+    local function releasePool(self)
+        assert(not combat and not stockParty:IsShown(), "clear stock auras before native OnShow rebuilds the pools")
+        self.hasIcon = false
+    end
+    local roles = { party1 = "TANK", party3 = "HEALER" }
+    local members = { [legacy] = true, [second] = true }
+    local restrictedUnit
+    C_Secrets = { ShouldUnitIdentityBeSecret = function(unit) return unit == restrictedUnit end }
+    legacy.unit, second.unit = "party1", "party3"
+    for member in pairs(members) do
+        member.parent, member.roleIcon = stockParty, roles[member.unit]
+        member.AuraFramePool = { ReleaseAll = releasePool }
+        member.PetFrame = { AuraFramePool = { ReleaseAll = releasePool } }
+        function member:GetUnit() return self.unit end
+        function member:UpdateAssignedRoles()
+            assert(self:IsVisible(), "refresh only restored legacy members, not hidden compact alternates")
+            assert(self.unit ~= restrictedUnit, "addon cannot compare a secret role")
+            self.roleIcon = roles[self.unit]
+        end
+    end
+    stockParty.PartyMemberFramePool = { EnumerateActive = function() return next, members end }
+    stockParty.scripts.OnShow = function()
+        assert(hudVisible, "native OnShow should not fire while the HUD is hidden")
+        -- Native OnShow can reassign pooled frames without refreshing their role icons.
+        legacy.unit, second.unit = second.unit, legacy.unit
+        for member in pairs(members) do
+            assert(not member.AuraFramePool.hasIcon and not member.PetFrame.AuraFramePool.hasIcon, "native OnShow would orphan icons")
+            member.shown = not compact:IsShown() and UnitExists(member.unit)
+        end
+    end
+    local snapUpdated
+    stockParty.UpdateMagnetismRegistration = function(self)
+        assert(editMode and self:IsVisible())
+        snapUpdated = true
+    end
+    PadreUnitFramesSettings = {}
+    namespace = loadCompanion()
+    fire("ADDON_LOADED", "Padre_UnitFrames")
+    assert(stockParty.shown, "never claim stock party when solo")
+    roster("party", "party1", "party3")
+    assert(not stockParty.shown and not legacy:IsVisible() and not second:IsVisible() and raidContainer:IsVisible(),
+        "a covered partial party must hide stock party, not raid frames")
+
+    sliders = {}
+    namespace.auras.buildSettings(settingsPane)
+    settingsPane.scripts.OnShow(settingsPane)
+    local function replace(checked)
+        partyCheckbox:SetChecked(checked)
+        partyCheckbox.scripts.OnClick(partyCheckbox)
+        assert(PadreUnitFramesSettings.replacePartyFrames == checked)
+    end
+    assert(partyCheckbox:GetChecked() == true)
+    legacy.AuraFramePool.hasIcon, legacy.PetFrame.AuraFramePool.hasIcon = true, true
+    replace(false)
+    assert(legacy:IsVisible() and second:IsVisible() and not compact:IsVisible())
+    assert(legacy.roleIcon == "HEALER" and second.roleIcon == "TANK", "restored role icons must match new units without a roster event")
+    restrictedUnit = "party1"
+    replace(true)
+    replace(false)
+    assert(legacy:IsVisible() and second.roleIcon == "HEALER", "restore even if one role is restricted")
+    restrictedUnit = nil
+    sliders = {}
+    namespace = loadCompanion()
+    fire("ADDON_LOADED", "Padre_UnitFrames")
+    namespace.auras.buildSettings(settingsPane)
+    settingsPane.scripts.OnShow(settingsPane)
+    assert(partyCheckbox:GetChecked() == false and legacy:IsVisible(), "saved false must survive reload in party")
+
+    -- Preserve the native party style across both suppression and release.
+    legacy.shown, second.shown, compact.shown = false, false, true
+    stockParty:Hide()
+    replace(true)
+    replace(false)
+    assert(not stockParty.shown, "do not restore a parent we did not hide")
+    stockParty:Show()
+    compact.parent = raidManager
+    replace(true)
+    assert(compact:IsVisible() and stockParty.shown, "do not claim a different compact topology")
+    compact.parent = stockParty
+    fire("PLAYER_ENTERING_WORLD")
+    assert(not compact:IsVisible())
+    editMode = true
+    editCallbacks["EditMode.Enter"]()
+    assert(compact:IsVisible() and not legacy:IsVisible() and snapUpdated)
+    editMode = false
+    editCallbacks["EditMode.Exit"]()
+    assert(not compact:IsVisible())
+    assert(toggleMove() and compact:IsVisible(), "grab overlays intercept party clicks while moving")
+    namespace.cancelMove()
+    assert(not compact:IsVisible())
+
+    subgroupCount = 3 -- One roster member has no usable party token yet.
+    fire("GROUP_ROSTER_UPDATE")
+    assert(compact:IsVisible())
+    subgroupCount = nil
+    local third = buttons.PadreUnitFramesParty3
+    third:Hide()
+    fire("GROUP_ROSTER_UPDATE")
+    assert(compact:IsVisible(), "occupied seat with no visible card must fall back")
+    applyVisibility(third) -- Native driver can finish after the roster handler.
+    assert(not compact:IsVisible())
+    arena = true
+    fire("UPDATE_ACTIVE_BATTLEFIELD")
+    assert(compact:IsVisible())
+    arena = false
+    fire("UPDATE_ACTIVE_BATTLEFIELD")
+    assert(not compact:IsVisible())
+
+    combat = true
+    fire("PLAYER_REGEN_DISABLED")
+    replace(false)
+    assert(not stockParty.shown, "release waits for combat end")
+    combat = false
+    fire("PLAYER_REGEN_ENABLED")
+    assert(compact:IsVisible())
+    replace(true)
+    combat = true
+    fire("PLAYER_REGEN_DISABLED")
+    roster("raid")
+    assert(not stockParty.shown and raidContainer:IsVisible(), "party replacement must not hide actual raid during lockdown")
+    combat = false
+    fire("PLAYER_REGEN_ENABLED")
+    assert(stockParty.shown and raidContainer:IsVisible())
+    roster("solo")
+    combat = true
+    fire("PLAYER_REGEN_DISABLED")
+    roster("party", "party1")
+    assert(stockParty.shown, "acquisition waits for combat end")
+    combat = false
+    fire("PLAYER_REGEN_ENABLED")
+    assert(not stockParty.shown)
+    roster("solo")
+    assert(stockParty.shown and PlayerFrame:IsVisible() and TargetFrame:IsVisible())
+
+    roster("party", "party1")
+    hudVisible = false
+    roster("solo")
+    assert(not stockParty.shown, "restore waits until native OnShow can run")
+    legacy.AuraFramePool.hasIcon = true -- Stock can update auras even while hidden.
+    hudVisible = true
+    cross.scripts.OnShow(cross)
+    assert(stockParty.shown)
+end
+print("unit-frames proof: passed (layout, preferences, native aura wiring, mocked display, raid seat inspection, party replacement and fallback)")
