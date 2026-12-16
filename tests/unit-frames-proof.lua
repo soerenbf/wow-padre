@@ -156,7 +156,7 @@ function CreateFrame(kind, name, parent, template)
         frame.RegisterUnitEvent = function(_, event, unit) registered[event] = unit end
     else
         assert(kind == "Frame" and parent.statusBar)
-        parent.range = frame
+        if not parent.targetCue then parent.targetCue = frame else parent.range = frame end
     end
     return frame
 end
@@ -564,7 +564,10 @@ end
 for unit, card in pairs(cards) do
     local unitData = data[unit]
     local health = card.bars[1]
-    local name, target = health.labels[1], health.labels[2]
+    local name, target = health.labels[1], health.targetCue
+    assert(target.bounds == card and #target.textures == 16 and #target.labels == 0)
+    local corner = target.textures[1]
+    assert(corner.size[2] == 4 and corner.point[4] == -2 and corner.point[5] == 2)
     local rangeFrame, mana = health.range, health.bars[1]
     assert(name.text == unitData.name and target.alphaInput[1] == unitData.compared)
     local range = rangeFrame.labels[1].alphaInput
@@ -575,7 +578,7 @@ for unit, card in pairs(cards) do
         assert(range[1] == unitData.inRange and range[2] == 0 and range[3] == 1)
     end
     assert(health.max == unitData.maxHP and health.value == unitData.hp)
-    assert(mana.shown and mana.max == unitData.maxMP and mana.value == unitData.mp and mana.height == 3)
+    assert(mana.shown and mana.max == unitData.maxMP and mana.value == unitData.mp and mana.height == 5)
     assert(mana.points.BOTTOMLEFT[2] == health and mana.points.BOTTOMRIGHT[2] == health)
     local tl, br = health.points.TOPLEFT, health.points.BOTTOMRIGHT
     assert(tl[2] == card and tl[4] == 1 and tl[5] == -1 and br[2] == card and br[4] == -1 and br[5] == 1)
@@ -583,7 +586,6 @@ for unit, card in pairs(cards) do
     local nameLeft, nameRight = name.points.LEFT, name.points.RIGHT
     assert(nameLeft[2] == health and nameLeft[3] == "LEFT" and nameLeft[4] == 3 and nameLeft[5] == 0)
     assert(nameRight[2] == health and nameRight[3] == "RIGHT" and nameRight[4] == -3 and nameRight[5] == 0)
-    assert(target.textColor[1] > rangeFrame.labels[1].textColor[1])
     checkHealthColor(card, 0.20, 0.70, 0.35)
     assert(card.debuffs.refreshes == 3, "refresh each aura container once per roster or spell event")
     card.scripts.OnEnter(card)
@@ -595,13 +597,13 @@ end
 local health1, health2 = cards.party1.bars[1], cards.party2.bars[1]
 data.party1.dead, data.party2.dead, data.party2.powerType = true, true, 1
 fire("UNIT_HEALTH", "party2")
-assert(health1.labels[3].text == "" and health2.labels[3].text == "Dead" and not health2.bars[1].shown)
+assert(health1.labels[2].text == "" and health2.labels[2].text == "Dead" and not health2.bars[1].shown)
 data.party2.connected = false
 fire("UNIT_CONNECTION", "party2")
-assert(health2.labels[3].text == "Offline")
+assert(health2.labels[2].text == "Offline")
 hasTarget = false
 fire("PLAYER_TARGET_CHANGED")
-for _, card in pairs(cards) do assert(card.bars[1].labels[2].alphaInput[1] == false) end
+for _, card in pairs(cards) do assert(card.bars[1].targetCue.alphaInput[1] == false) end
 
 assert(combat and namespace.setPreference("healthColor", "class"))
 namespace.refreshHealthColors()

@@ -34,6 +34,27 @@ local function makeBar(parent)
     return bar, track
 end
 
+local function makeTargetCue(parent, card)
+    local cue = CreateFrame("Frame", nil, parent)
+    cue:SetAllPoints(card)
+    for _, corner in ipairs({ "TOPLEFT", "TOPRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT" }) do
+        local x = corner:find("LEFT", 1, true) and 1 or -1
+        local y = corner:find("TOP", 1, true) and -1 or 1
+        for _, vertical in ipairs({ false, true }) do
+            local edge = cue:CreateTexture(nil, "ARTWORK")
+            edge:SetPoint(corner, cue, corner, -2 * x, -2 * y)
+            edge:SetSize(vertical and 4 or 14, vertical and 14 or 4)
+            edge:SetColorTexture(0.10, 0.10, 0.10, 1)
+            local stroke = cue:CreateTexture(nil, "OVERLAY")
+            stroke:SetPoint(corner, edge, corner, x, y)
+            stroke:SetSize(vertical and 2 or 12, vertical and 12 or 2)
+            stroke:SetColorTexture(1, 1, 1, 1)
+        end
+    end
+    cue:SetAlphaFromBoolean(false, 1, 0)
+    return cue
+end
+
 local function healthColor(unit)
     if preferences.healthColor == ns.HealthColor.CLASS and RAID_CLASS_COLORS then
         local _, class = UnitClass(unit)
@@ -74,7 +95,7 @@ local function makeCard(parent, unit)
     local mana, manaTrack = makeBar(health)
     mana:SetPoint("BOTTOMLEFT", health, "BOTTOMLEFT")
     mana:SetPoint("BOTTOMRIGHT", health, "BOTTOMRIGHT")
-    mana:SetHeight(3)
+    mana:SetHeight(5)
     mana:SetStatusBarColor(0.25, 0.50, 0.95)
     manaTrack:SetColorTexture(0.16, 0.19, 0.25, 1)
     local manaType = Enum.PowerType.Mana
@@ -85,10 +106,7 @@ local function makeCard(parent, unit)
     name:SetJustifyH("CENTER")
     name:SetWordWrap(false)
     name:SetMaxLines(1)
-    local target = makeLabel(health, "GameFontNormalSmall")
-    target:SetPoint("TOP", 0, -5)
-    target:SetTextColor(1, 0.83, 0.34)
-    target:SetText("TARGET")
+    local target = makeTargetCue(health, card)
     local state = makeLabel(health, "GameFontHighlightSmall")
     state:SetPoint("BOTTOM", 0, 17)
 
