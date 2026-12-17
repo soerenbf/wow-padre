@@ -15,6 +15,7 @@ local playerCastEnds = { UNIT_SPELLCAST_START = false, UNIT_SPELLCAST_DELAYED = 
     UNIT_SPELLCAST_INTERRUPTED = true, UNIT_SPELLCAST_SUCCEEDED = true }
 local cross, movers, grid, editing, dragging, playerRule
 local rightUsesDefault, hiddenPartyFrame
+local hasRecipientPreview, previewUnit
 local cards = {}
 local events = CreateFrame("Frame")
 
@@ -101,6 +102,19 @@ local function isPublic(value, kind)
         and (kind ~= "table" or not canaccesstable or canaccesstable(value))
 end
 
+local function refreshRecipientOpacity()
+    for i, card in ipairs(cards) do
+        -- Card alpha also fades its native aura children; never dim the cross.
+        local full = editing or not hasRecipientPreview or previewUnit == seats[i][1]
+        card:SetAlpha(full and 1 or 0.60)
+    end
+end
+
+local function onRecipientPreview(unit)
+    previewUnit = isPublic(unit, "string") and unit or nil
+    if not editing then refreshRecipientOpacity() end
+end
+
 local function attachManaPrediction(mana, manaType)
     if not (issecretvalue and UnitCastingInfo and C_Spell and C_Spell.GetSpellPowerCost) then return end
 
@@ -150,6 +164,7 @@ end
 
 local function makeTargetCue(parent, card)
     local cue = CreateFrame("Frame", nil, parent)
+    cue:SetIgnoreParentAlpha(true)
     cue:SetAllPoints(card)
     for _, corner in ipairs({ "TOPLEFT", "TOPRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT" }) do
         local x = corner:find("LEFT", 1, true) and 1 or -1
@@ -495,6 +510,7 @@ end
 local function finishMove(save)
     if dragging then stopDrag() end
     editing = false
+    refreshRecipientOpacity()
     if InCombatLockdown() then
         events:RegisterEvent("PLAYER_REGEN_ENABLED")
     else
@@ -535,6 +551,7 @@ function ns.toggleMove(settings)
         rightUsesDefault = not savedPosition("rightPosition")
         if rightUsesDefault then placeDefaultRight() end
         editing = true
+        refreshRecipientOpacity()
         for _, mover in ipairs(movers) do
             mover:SetFrameStrata("DIALOG")
             mover.stick:Show()
@@ -651,6 +668,12 @@ local function makeCross()
     movers[2]:Hide()
     grid = makeGrid()
     ns.refreshGeometry()
+    -- Padre loads first. Subscribe once after deferred setup, before cards can show.
+    if type(PadreSubscribeRecipientPreview) == "function" then
+        hasRecipientPreview = true
+        local _, current = PadreSubscribeRecipientPreview(onRecipientPreview)
+        onRecipientPreview(current)
+    end
     for i = 2, #seats do
         RegisterStateDriver(cards[i], "visibility", "[group:raid] hide; [@" .. seats[i][1] .. ",exists] show; hide")
     end

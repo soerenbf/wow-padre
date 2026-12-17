@@ -62,6 +62,7 @@ function methods:SetMinMaxValues(min, max)
 end
 function methods:SetStatusBarColor(...) self.color = { ... } end
 function methods:SetValue(value) self.value = value end
+function methods:SetIgnoreParentAlpha() end
 function methods:SetAlphaFromBoolean(flag, yes, no) self.flag, self.yes, self.no = flag, yes, no end
 for _, key in ipairs({ "SetClampedToScreen", "SetMovable", "SetFrameStrata", "SetBackdrop", "SetBackdropBorderColor",
     "SetColorTexture", "SetVertexOffset", "SetFont", "SetText", "SetJustifyH", "SetWordWrap",

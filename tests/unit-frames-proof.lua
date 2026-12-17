@@ -52,6 +52,8 @@ local function widget()
         SetScript = function(self, key, handler) self.scripts[key] = handler end,
         SetAttribute = function(self, key, value) assert(not combat); self.attrs[key] = value end,
         SetText = function(self, text) self.text = text end,
+        SetAlpha = function(self, alpha) self.alpha = alpha end,
+        SetIgnoreParentAlpha = function(self, ignore) self.ignoreParentAlpha = ignore end,
         SetAlphaFromBoolean = function(self, value, yes, no) self.alphaInput = { value, yes, no } end,
         IsShown = function(self) return self.shown end,
         IsVisible = function(self) return self.shown and (not self.parent or self.parent:IsVisible()) end,
@@ -69,6 +71,7 @@ local function widget()
         RegisterForDrag = function(self, button) assert(not self.secure); self.dragButton = button end,
         CreateTexture = function(self)
             local texture = widget()
+            texture.parent = self
             self.textures[#self.textures + 1] = texture
             return texture
         end,
@@ -107,7 +110,7 @@ EditModeManagerFrame = { IsEditModeActive = function() return editMode end }
 EventRegistry = { RegisterCallback = function(_, event, callback) editCallbacks[event] = callback end }
 function CreateFrame(kind, name, parent, template)
     local frame = widget()
-    if parent == cross and cross then frame.parent = cross end
+    frame.parent = parent
     if template == "SecureUnitButtonTemplate" then
         assert(kind == "Button" and not combat and name and not buttons[name])
         assert(parent == cross and cross ~= UIParent)
@@ -132,7 +135,7 @@ function CreateFrame(kind, name, parent, template)
             local icons = {}
             for i = 1, count do
                 local button = widget()
-                button.auraButton = true
+                button.auraButton, button.parent = true, frame
                 button.SetIcon = function(self, icon) self.icon = icon end
                 button.AddDispelTypeTexture = function(self, border, style)
                     assert(border ~= self.icon and style.style == Enum.CustomAuraButtonDispelTypeTextureStyle.BorderWithIcon)
@@ -581,6 +584,7 @@ checkEmpty(left)
 checkEmpty(right)
 choose("showWhenSolo", true)
 checkShown("player")
+assert((cards.player.alpha or 1) == 1, "no preview export must leave cards at full opacity")
 checkEmpty(left)
 choose("showWhenSolo", false)
 choose("emptySeats", "hide")
@@ -1156,4 +1160,76 @@ do
     cross.scripts.OnShow(cross)
     assert(stockParty.shown)
 end
-print("unit-frames proof: passed (layout, preferences, native aura wiring, mocked display, raid seat inspection, party replacement and fallback)")
+-- Recipient preview follows the core subscription without driving visibility or the target cue.
+do
+    local current, receive, subscriptions = "player", nil, 0
+    local function subscribe(callback)
+        subscriptions, receive = subscriptions + 1, callback
+        return noop, current
+    end
+    local function effectiveAlpha(frame)
+        return frame and (frame.alpha or 1) * effectiveAlpha(frame.parent) or 1
+    end
+    local function checkPreview(unit, full)
+        assert(effectiveAlpha(cross) == 1, "never dim the cross")
+        for _, card in pairs(buttons) do
+            if card:IsVisible() then
+                local alpha = (full or card.attrs.unit == unit) and 1 or 0.60
+                local aura = card.auraContainers[1].slots.priority.button
+                assert(effectiveAlpha(card) == alpha and effectiveAlpha(aura.icon) == alpha
+                    and effectiveAlpha(aura.dispel) == alpha and effectiveAlpha(aura.cooldown) == alpha)
+            end
+        end
+    end
+    PadreUnitFramesSettings = { showWhenSolo = true, replacePartyFrames = false }
+    combat = true
+    namespace = loadCompanion()
+    fire("ADDON_LOADED", "Padre_UnitFrames")
+    PadreSubscribeRecipientPreview = subscribe
+    fire("PLAYER_ENTERING_WORLD")
+    assert(not cross and subscriptions == 0)
+    combat = false
+    fire("PLAYER_REGEN_ENABLED")
+    assert(subscriptions == 1 and buttons.PadreUnitFramesPlayer:IsVisible())
+    checkPreview("player") -- Initial snapshot; no callback needed.
+    receive(nil)
+    checkPreview()
+    roster("party", "party1", "party2")
+    assert(buttons.PadreUnitFramesParty1:IsVisible())
+    checkPreview()
+    hasTarget = true
+    fire("PLAYER_TARGET_CHANGED")
+    local cue = buttons.PadreUnitFramesParty2.bars[1].targetCue
+    local targetInput = cue.alphaInput
+    receive("party1")
+    checkPreview("party1")
+    assert(cue.ignoreParentAlpha and cue.alphaInput == targetInput and targetInput[1] == data.party2.compared)
+    for _, invalid in ipairs({ "", "target", "party4", false }) do
+        receive(invalid)
+        checkPreview()
+    end
+    assert(toggleMove())
+    receive("party2")
+    checkPreview(nil, true)
+    assert(toggleMove()) -- Lock restores the latest input, not the pre-Move input.
+    checkPreview("party2")
+    assert(toggleMove())
+    combat = true
+    fire("PLAYER_REGEN_DISABLED") -- Combat cancels Move without delaying card alpha changes.
+    checkPreview("party2")
+    receive("party1")
+    checkPreview("party1")
+    receive(nil)
+    checkPreview()
+    combat = false
+    fire("PLAYER_REGEN_ENABLED")
+    fire("PLAYER_ENTERING_WORLD")
+    assert(subscriptions == 1)
+
+    current = "party1"
+    namespace = loadCompanion() -- Simulate reload with the core's export already loaded.
+    fire("ADDON_LOADED", "Padre_UnitFrames")
+    assert(subscriptions == 2)
+    checkPreview("party1")
+end
+print("unit-frames proof: passed (layout, preferences, aura wiring, recipient preview, raid seat inspection and party replacement)")
