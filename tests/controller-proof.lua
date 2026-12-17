@@ -407,12 +407,39 @@ assert(not next(temporary) and edge("PAD1", true) == nil)
 assert(not PadreProofTrace, "disabled trace must capture nothing")
 
 SlashCmdList.PADRE("trace on")
+local tracePrint, traceLines = print, {}
+print = function(line) traceLines[#traceLines + 1] = line end
 edge("PADLTRIGGER", false); edge("PADRTRIGGER", false)
 edge("PADLSTICK", true)
+assert(traceLines[1] == "Padre trace: " .. PadreProofTrace[1], "live echo matches saved trace")
+print = tracePrint
+local mappedStateForTrace = C_GamePad.GetDeviceMappedState
+C_GamePad.GetDeviceMappedState = function() error("unreadable diagnostic state") end
 edge("PADDUP", true)
+assert(PadreProofTrace[#PadreProofTrace - 1]:find("physical L3=unavailable R3=unavailable L2=unavailable", 1, true))
+C_GamePad.GetDeviceMappedState = mappedStateForTrace
+for _, state in ipairs({
+    setmetatable({}, { __index = function() error("unreadable buttons") end }),
+    { buttons = setmetatable({}, { __index = function() error("unreadable button") end }) },
+}) do
+    previewState = function() return state end
+    local before = #PadreProofTrace
+    edge("PADDUP", true)
+    assert(#PadreProofTrace == before + 2)
+    assert(PadreProofTrace[before + 1]:find(
+        "edge PADDUP down physical L3=unavailable R3=unavailable L2=unavailable tracked L3=down R3=up", 1, true))
+    assert(PadreProofTrace[before + 2]:find("direction PADDUP down", 1, true))
+end
+previewState = nil
+local beforeEchoFailure = #PadreProofTrace
+print = function() error("unavailable chat sink") end
+cast("party1", 2061)
+print = tracePrint
+assert(PadreProofTrace[beforeEchoFailure + 1]:find("edge PAD1 down", 1, true))
+assert(PadreProofTrace[beforeEchoFailure + 2]:find("result=route", 1, true))
 edge("PADRSTICK", true)
 cast(false)
-assert(PadreProofTrace[#PadreProofTrace]:match("result=both%-sticks"))
+assert(PadreProofTrace[#PadreProofTrace - 1]:match("result=both%-sticks"))
 assert(mappedReads == 0)
 edge("PADRSTICK", false)
 assert(mappedReads == 0 and PadreProofTrace[#PadreProofTrace]:find(
@@ -422,26 +449,30 @@ assert(edge("PAD2", true) == false)
 assert(PadreProofTrace[#PadreProofTrace]:match("result=blank%-binding"))
 missing = "party1"
 cast(false)
-assert(PadreProofTrace[#PadreProofTrace]:match("result=unit%-missing"))
+assert(PadreProofTrace[#PadreProofTrace - 1]:match("result=unit%-missing"))
 missing = nil
 edge("PADDUP", true)
 edge("PADDRIGHT", true)
 cast(false)
-assert(PadreProofTrace[#PadreProofTrace]:match("result=multiple%-directions"))
+assert(PadreProofTrace[#PadreProofTrace - 1]:match("result=multiple%-directions"))
 edge("PADDRIGHT", false)
 buttons[indexes.PADDUP] = nil
 cast(false)
-assert(PadreProofTrace[#PadreProofTrace]:match("result=pad%-state%-unavailable"))
+assert(PadreProofTrace[#PadreProofTrace - 1]:match("result=pad%-state%-unavailable"))
 edge("PADDUP", true)
 for _ = 1, 210 do cast("party1", 2061) end
-assert(#PadreProofTrace == 200 and PadreProofTrace[1]:match("result=route"))
+assert(#PadreProofTrace == 200 and PadreProofTrace[#PadreProofTrace - 1]:match("result=route"))
 for _, bindings in ipairs({ temporary, permanent }) do
     for key in pairs(bindings) do assert(not key:match("SHOULDER") and not key:match("TRIGGER")) end
 end
 SlashCmdList.PADRE("trace off")
 local last, reads = PadreProofTrace[#PadreProofTrace], mappedReads
+local previewReadsBefore = previewReads
+print = function() error("trace-off must not echo") end
 edge("PADLSTICK", false)
-assert(not next(temporary) and PadreProofTrace[#PadreProofTrace] == last and mappedReads == reads)
+print = tracePrint
+assert(not next(temporary) and PadreProofTrace[#PadreProofTrace] == last and mappedReads == reads
+    and previewReads == previewReadsBefore)
 assert(edge("PADDUP", false) == nil and edge("PAD1", true) == nil)
 
 local function update(elapsed)
@@ -483,7 +514,7 @@ stopOther()
 SlashCmdList.PADRE("trace on")
 assert(PadreProofTrace[1]:find("recipient-start unit=player", 1, true))
 cast("player", 2061)
-assert(PadreProofTrace[#PadreProofTrace]:find("unit=player spell=Flash Heal(Rank 1) result=route", 1, true))
+assert(PadreProofTrace[#PadreProofTrace - 1]:find("unit=player spell=Flash Heal(Rank 1) result=route", 1, true))
 assert(edge("PAD2", true) == false and PadreProofTrace[#PadreProofTrace]:find("result=blank-binding", 1, true))
 sampled("player", 1)
 edge("PADDUP", true)
@@ -664,6 +695,9 @@ for _, recovery in ipairs({ { "PADDUP", true }, { "PADDUP", false }, { "PAD1", t
     GetGamePadState = readState
     if key == "PADRSTICK" then buttons[indexes.PADRSTICK] = true end
     assert(edge(key, down) == false, "recovery consumes the intercepted edge without casting")
+    local entry = PadreProofTrace[#PadreProofTrace - 1]
+    assert(entry:find("edge " .. key .. (down and " down" or " up"), 1, true))
+    assert(entry:find("physical L3=up R3=up L2=up tracked L3=down", 1, true))
     assert(not next(temporary) and not inputFrame.attrs.PADLSTICK and not inputFrame.attrs.PADRSTICK)
     assert(PadreProofTrace[#PadreProofTrace]:find(
         "recovery " .. key .. " overrides=off", 1, true))
@@ -791,7 +825,7 @@ local function probePress(expected, face, prefix)
     assert(temporary[(prefix or "") .. face][1] == probe:GetName())
     assert(edge(face, true, prefix) == false and lastRow():find(expected, 1, true), lastRow())
     local row = lastRow()
-    assert(edge(face, false, prefix) == false and lastRow() == row)
+    assert(edge(face, false, prefix) == false and lastRow():find("edge " .. face .. " up", 1, true))
     return row
 end
 edge("PADLSTICK", true)

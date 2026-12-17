@@ -13,6 +13,7 @@ input:RegisterForClicks("AnyDown", "AnyUp")
 cast:RegisterForClicks("AnyDown", "AnyUp")
 cast:SetAttribute("useOnKeyDown", true)
 input.record, cast.record = trace.record, trace.record
+input.recordEdge, cast.recordEdge = trace.edge, trace.edge
 SecureHandlerSetFrameRef(input, "held", held)
 input:SetAttribute("face-target", cast:GetName())
 local function setChordAttributes(frame)
@@ -53,6 +54,10 @@ local recoverOverrides = [=[
 input:SetAttribute("_onclick", [=[
     local edge = down and "down" or "up"
     local isStick = button == "PADLSTICK" or button == "PADRSTICK"
+    if self.CallMethod then
+        self:CallMethod("recordEdge", button, down, self:GetAttribute("PADLSTICK") and true or false,
+            self:GetAttribute("PADRSTICK") and true or false)
+    end
     -- Keep normal stick presses and final releases on the edge-driven path.
     if not isStick or (not down and self:GetAttribute(button == "PADLSTICK" and "PADRSTICK" or "PADLSTICK")) then
         local inputOwner = self
@@ -158,6 +163,10 @@ SecureHandlerWrapScript(cast, "OnClick", input, [=[
     self:SetAttribute("macrotext", nil)
     local inputOwner, event = control, "face"
     if inputOwner:GetAttribute("face-target") ~= self:GetName() then return false end
+    if self.CallMethod then
+        self:CallMethod("recordEdge", button, down, inputOwner:GetAttribute("PADLSTICK") and true or false,
+            inputOwner:GetAttribute("PADRSTICK") and true or false)
+    end
 ]=] .. readPad .. recoverOverrides .. keyDown .. requirePad .. readChord .. [=[
     local unit, spell, clause
     if not result then
@@ -223,11 +232,15 @@ function routing.enableNoCastProbe(recordProbe)
     -- Deliberately no SecureActionButtonTemplate: even a snippet error has no action to run.
     local probe = CreateFrame("Button", "PadreHeaderProbe", UIParent, "SecureHandlerClickTemplate")
     probe:RegisterForClicks("AnyDown", "AnyUp")
-    probe.record, probe.recordProbe = trace.record, recordProbe
+    probe.record, probe.recordProbe, probe.recordEdge = trace.record, recordProbe, trace.edge
     setChordAttributes(probe)
     SecureHandlerSetFrameRef(probe, "input", input)
     probe:SetAttribute("_onclick", [=[
         local inputOwner, event = self:GetFrameRef("input"), "probe"
+        if self.CallMethod then
+            self:CallMethod("recordEdge", button, down, inputOwner:GetAttribute("PADLSTICK") and true or false,
+                inputOwner:GetAttribute("PADRSTICK") and true or false)
+        end
     ]=] .. readPad .. recoverOverrides .. keyDown .. [=[
         if not self.CallMethod then return end
         self:CallMethod("record", "probe-start", button)
