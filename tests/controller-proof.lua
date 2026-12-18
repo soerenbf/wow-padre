@@ -746,8 +746,12 @@ do
     assert(samples == 0, "idle watch does not read pad state")
 
     edge("PADLSTICK", true)
-    edge("PADDUP", true); edge("PADDUP", false)
+    edge("PAD1", true); edge("PAD1", false)
     local before = samples
+    owner:driverLook()
+    assert(samples == before and not owner:GetAttribute("release-watch-armed"), "face-only self chord does not arm")
+    edge("PADDUP", true); edge("PADDUP", false)
+    before = samples
     nested = true
     owner:driverLook()
     assert(samples == before + 1 and next(temporary), "sample once per driver look; L3 is still held")
@@ -794,7 +798,10 @@ do
         "normal final release clears synchronously without any pad read")
     assert(PadreProofTrace[#PadreProofTrace]:find("stick PADLSTICK up overrides=off", 1, true))
 
+    edge("PADDUP", true)
     edge("PADLSTICK", true)
+    assert(owner:GetAttribute("release-watch-armed"), "D-pad already held at stick-down arms the watch")
+    edge("PADDUP", false)
     buttons[indexes.PADLSTICK] = false
     assert(edge("PAD1", true) == false and not next(temporary) and owner:GetAttribute(state) == "idle",
         "an intercepted edge before the tick still recovers and disarms the watchdog")

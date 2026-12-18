@@ -41,6 +41,12 @@ local readPad = [=[
 ]=]
 local bothSticksUp = [=[pad and pad[inputOwner:GetAttribute("index-PADLSTICK")] == false
         and pad[inputOwner:GetAttribute("index-PADRSTICK")] == false]=]
+local armWatchdog = [=[
+        if not owner:GetAttribute("release-watch-armed") then
+            owner:SetAttribute("release-watch-armed", true)
+            owner:SetAttribute("state-padre-release", "tick")
+        end
+]=]
 local disarmWatchdog = [=[
         owner:SetAttribute("release-watch-armed", nil)
         owner:SetAttribute("state-padre-release", "idle")
@@ -93,6 +99,10 @@ input:SetAttribute("_onclick", [=[
     ]=] .. readPad .. recoverOverrides .. [=[
     end
     if not isStick then
+        if self:GetAttribute("PADLSTICK") or self:GetAttribute("PADRSTICK") then
+            local owner = self:GetFrameRef("held")
+        ]=] .. armWatchdog .. [=[
+        end
         if self.CallMethod then self:CallMethod("record", "direction", button .. " " .. edge) end
         return
     end
@@ -113,13 +123,25 @@ input:SetAttribute("_onclick", [=[
                     owner:SetBindingClick(true, prefix .. face, faceTarget, face)
                 end
             end
-            owner:SetAttribute("release-watch-armed", true)
-            owner:SetAttribute("state-padre-release", "tick")
+            -- A direction pressed before the stick may not send another edge to Padre.
+        ]=] .. readPad .. [=[
+            if pad then
+                for i = 1, 4 do
+                    local direction = self:GetAttribute("direction-" .. i)
+                    if pad[self:GetAttribute("index-" .. direction)] == true then
+                    ]=] .. armWatchdog .. [=[
+                        break
+                    end
+                end
+            end
             if self.CallMethod then self:CallMethod("startReleaseWatch") end
         else
         ]=] .. disarmWatchdog .. [=[
             owner:ClearBindings()
         end
+    elseif down and self:GetAttribute("PADLSTICK") and self:GetAttribute("PADRSTICK") then
+        local owner = self:GetFrameRef("held")
+    ]=] .. armWatchdog .. [=[
     end
     if self.CallMethod then
         self:CallMethod("record", "stick", button .. " " .. edge .. (isHeld and " overrides=on" or " overrides=off"))
