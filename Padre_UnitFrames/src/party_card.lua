@@ -511,6 +511,15 @@ local function stopDrag()
     mover:SetScript("OnUpdate", nil)
 end
 
+local function savePositions()
+    local lx, ly = screenOffsets(movers[1])
+    local rx, ry = screenOffsets(movers[2])
+    if not (lx and rx) then return end
+    if type(PadreUnitFramesSettings) ~= "table" then PadreUnitFramesSettings = {} end
+    PadreUnitFramesSettings.position = { x = lx, y = ly }
+    PadreUnitFramesSettings.rightPosition = { x = rx, y = ry }
+end
+
 local function finishMove(save)
     if dragging then stopDrag() end
     editing = false
@@ -518,15 +527,7 @@ local function finishMove(save)
     if InCombatLockdown() then
         events:RegisterEvent("PLAYER_REGEN_ENABLED")
     else
-        if save then
-            local lx, ly = screenOffsets(movers[1])
-            local rx, ry = screenOffsets(movers[2])
-            if lx and rx then
-                if type(PadreUnitFramesSettings) ~= "table" then PadreUnitFramesSettings = {} end
-                PadreUnitFramesSettings.position = { x = lx, y = ly }
-                PadreUnitFramesSettings.rightPosition = { x = rx, y = ry }
-            end
-        end
+        if save then savePositions() end
         restorePositions()
     end
     movers[2]:Hide()
@@ -551,26 +552,27 @@ function ns.toggleMove(settings)
     end
     if editing then
         finishMove(true)
-    else
-        rightUsesDefault = not savedPosition("rightPosition")
-        if rightUsesDefault then placeDefaultRight() end
-        editing = true
-        refreshRecipientOpacity()
-        for _, mover in ipairs(movers) do
-            mover:SetFrameStrata("DIALOG")
-            mover.stick:Show()
-            for i, grab in ipairs(mover.grabs) do
-                -- Match the pane level: above the window backdrop, below its child controls (including Lock).
-                grab:SetFrameLevel(settings:GetFrameLevel())
-                mover.placeholders[i]:SetFrameLevel(settings:GetFrameLevel())
-                grab:Show()
-            end
-        end
-        movers[2]:Show()
-        grid:Show()
-        ns.refreshVisibility()
-        if ns.onMoveChanged then ns.onMoveChanged(true) end
+        return true
     end
+
+    rightUsesDefault = not savedPosition("rightPosition")
+    if rightUsesDefault then placeDefaultRight() end
+    editing = true
+    refreshRecipientOpacity()
+    for _, mover in ipairs(movers) do
+        mover:SetFrameStrata("DIALOG")
+        mover.stick:Show()
+        for i, grab in ipairs(mover.grabs) do
+            -- Match the pane level: above the window backdrop, below its child controls (including Lock).
+            grab:SetFrameLevel(settings:GetFrameLevel())
+            mover.placeholders[i]:SetFrameLevel(settings:GetFrameLevel())
+            grab:Show()
+        end
+    end
+    movers[2]:Show()
+    grid:Show()
+    ns.refreshVisibility()
+    if ns.onMoveChanged then ns.onMoveChanged(true) end
     return true
 end
 
