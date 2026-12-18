@@ -7,8 +7,6 @@ src/bindings/input.lua
 src/bindings/preview.lua
 src/raid.lua
 src/diagnostics/trace.lua
-src/diagnostics/padwatch.lua
-src/diagnostics/probe.lua
 src/config/settings.lua
 src/bindings/routing.lua
 src/config/ui.lua

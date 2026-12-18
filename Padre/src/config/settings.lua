@@ -56,8 +56,20 @@ function config.applySettings(cast, settings)
     return true
 end
 
+function config.isDebugEnabled()
+    return type(PadreSettings) == "table" and PadreSettings.debugEnabled == true
+end
+
+function config.setDebugEnabled(enabled)
+    if InCombatLockdown() then return false end
+    if type(PadreSettings) ~= "table" then PadreSettings = {} end
+    PadreSettings.debugEnabled = enabled == true
+    return true
+end
+
 function config.saveSettings(settings, applySettings)
     if applySettings(settings) then
+        settings.debugEnabled = config.isDebugEnabled()
         PadreSettings = settings
         return true
     end

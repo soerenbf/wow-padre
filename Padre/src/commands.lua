@@ -12,10 +12,8 @@ local function showSettings()
 end
 
 local function showHelp()
-    print("Padre: /padre opens spell settings; /padre help lists commands.")
-    print("/padre trace on|off controls routing trace; /reload saves it.")
-    print("/padre probe on enables the no-cast trace until /reload.")
-    print("/padre padwatch on|off reports ordinary Lua L3, R3, and D-up reads in chat.")
+    print("Padre: /padre opens settings; see Debug for controller shortcuts.")
+    print("/padre trace on|off controls routing trace outside combat; /reload saves it.")
 end
 
 commands.registerCommand("", showSettings)

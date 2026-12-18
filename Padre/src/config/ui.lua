@@ -93,6 +93,15 @@ local function refreshForm(window)
     end
     window.focusEnabled:SetChecked(type(PadreSettings) == "table" and PadreSettings.focusEnabled == true)
     window.highestRank:SetChecked(type(PadreSettings) ~= "table" or PadreSettings.highestRankOnDrop ~= false)
+    window.debugEnabled:SetChecked(config.isDebugEnabled())
+end
+
+local function addCloseButton(panel, window)
+    local close = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    close:SetSize(110, 24)
+    close:SetPoint("BOTTOM", 0, 24)
+    close:SetText("Close")
+    close:SetScript("OnClick", function() window:Hide() end)
 end
 
 local function createWindow(applySettings)
@@ -117,42 +126,55 @@ local function createWindow(applySettings)
         end)
         window:EnableGamePadButton(true)
     end
-    local body = window
+    local body = CreateFrame("Frame", nil, window)
+    local debugPanel = CreateFrame("Frame", nil, window)
+    local tabs = { { "Bindings", "INV_Misc_Book_09", body } }
     if PadreUnitFramesAuras then
-        body = CreateFrame("Frame", nil, window)
-        body:SetAllPoints(window)
         local unitFrames = CreateFrame("Frame", nil, window)
-        unitFrames:SetAllPoints(window)
         unitFrames:Hide()
         PadreUnitFramesAuras.buildSettings(unitFrames)
-        local close = CreateFrame("Button", nil, unitFrames, "UIPanelButtonTemplate")
-        close:SetSize(110, 24)
-        close:SetPoint("BOTTOM", 0, 24)
-        close:SetText("Close")
-        close:SetScript("OnClick", function() window:Hide() end)
-        local icons = { "INV_Misc_Book_09", "Spell_Holy_Heal" }
-        for index, name in ipairs({ "Bindings", "Unit Frames" }) do
-            local tab = CreateFrame("Button", nil, window)
-            tab:SetSize(36, 36)
-            tab:SetPoint("BOTTOMLEFT", window, "TOPLEFT", 15 + (index - 1) * 40, 0)
-            tab:SetNormalTexture("Interface\\Icons\\" .. icons[index])
-            tab:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
-            tab:SetScript("OnEnter", function(self)
-                GameTooltip:SetOwner(self, "ANCHOR_TOP")
-                GameTooltip:SetText(name)
-                GameTooltip:Show()
-            end)
-            local function hideTooltip(self)
-                if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
-            end
-            tab:SetScript("OnLeave", hideTooltip)
-            tab:SetScript("OnHide", hideTooltip)
-            tab:SetScript("OnClick", function()
-                body:SetShown(index == 1)
-                unitFrames:SetShown(index == 2)
-            end)
-        end
+        addCloseButton(unitFrames, window)
+        tabs[#tabs + 1] = { "Unit Frames", "Spell_Holy_Heal", unitFrames }
     end
+    tabs[#tabs + 1] = { "Debug", "INV_Misc_Wrench_01", debugPanel }
+    local function hideTooltip(self)
+        if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+    end
+    for index, entry in ipairs(tabs) do
+        local name, icon, panel = entry[1], entry[2], entry[3]
+        panel:SetAllPoints(window)
+        panel:SetShown(index == 1)
+        local tab = CreateFrame("Button", nil, window)
+        tab:SetSize(36, 36)
+        tab:SetPoint("BOTTOMLEFT", window, "TOPLEFT", 15 + (index - 1) * 40, 0)
+        tab:SetNormalTexture("Interface\\Icons\\" .. icon)
+        tab:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+        tab:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText(name)
+            GameTooltip:Show()
+        end)
+        tab:SetScript("OnLeave", hideTooltip)
+        tab:SetScript("OnHide", hideTooltip)
+        tab:SetScript("OnClick", function()
+            for i, other in ipairs(tabs) do other[3]:SetShown(i == index) end
+        end)
+    end
+    local debugTitle = debugPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    debugTitle:SetPoint("TOP", 0, -20)
+    debugTitle:SetText("Debug")
+    window.debugEnabled = addCheckbox(debugPanel, 380, "Enable controller debug shortcuts (account-wide)")
+    window.debugEnabled:SetScript("OnClick", function(self)
+        if not config.setDebugEnabled(self:GetChecked()) then
+            self:SetChecked(config.isDebugEnabled())
+            print("Padre: leave combat before changing debug mode.")
+        end
+    end)
+    local shortcuts = debugPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    shortcuts:SetPoint("TOPLEFT", 40, -130)
+    shortcuts:SetJustifyH("LEFT")
+    shortcuts:SetText("Outside combat, hold both stick clicks, then press:\n\nD-pad Up: start a new routing trace or stop and keep it.\nD-pad Down: reload the UI (saves the trace).\nD-pad Left / Right: unassigned.")
+    addCloseButton(debugPanel, window)
     local title = body:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     title:SetPoint("TOP", 0, -20)
     title:SetText("Bindings")

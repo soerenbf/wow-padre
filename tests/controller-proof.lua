@@ -48,7 +48,6 @@ function PlayerInGroup() return group end
 function UnitExists(unit) return unit ~= missing end
 local secondSelf, roster = nil, { "Other One", "Other Two", "Decayed Cain" }
 function UnitIsUnit(unit, other) return (unit == selfUnit or unit == secondSelf) and other == "player" end
-function UnitName(unit) return unit == "player" and "Decayed" or "Name" .. unit end
 function IsInRaid() return group == "raid" end
 function IsInGroup() return group == "party" or group == "raid" end
 function GetNumGroupMembers() assert(not combat); return 10 end
@@ -118,6 +117,7 @@ function CreateFrame(_, name, parent, template)
         function frame:SetObeyStepOnDrag() end
         function frame:SetValue(value) self.value = value end
     end
+    function frame:SetJustifyH() end
     function frame:SetAlpha(alpha) self.alpha = alpha end
     function frame:SetPoint(...) self.point = { ... } end
     function frame:SetAllPoints(...) end
@@ -221,7 +221,7 @@ local originalPrint, helpLines = print, {}
 print = function(line) helpLines[#helpLines + 1] = line end
 SlashCmdList.PADRE("help")
 print = originalPrint
-assert(table.concat(helpLines, "\n"):find("/padre padwatch on|off", 1, true))
+assert(table.concat(helpLines, "\n"):find("see Debug", 1, true))
 assert(not frames.PadreSettingsWindow, "help should not open settings")
 events.scripts.OnEvent(events, "PLAYER_LOGIN")
 assert(type(PadreSettings) == "table")
@@ -253,15 +253,17 @@ local function edge(key, down, prefix)
         assert(not frame.attrs.type and not frame.attrs.macrotext, "successful route left an armed action")
         return macro
     end
-    if frame ~= frames.PadreProofInput then
-        assert(frame.template == "SecureHandlerClickTemplate" and not frame.attrs.type)
-        frame.onClick = frame.onClick or snippet("self, button, down", frame.attrs._onclick)
-        frame.onClick(frame, click, down)
-        assert(not frame.attrs.type and not frame.attrs.spell)
-        return false
-    end
+    assert(frame == frames.PadreProofInput)
     return input(frame, click, down)
 end
+
+local tip = {}
+GameTooltip = tip
+function tip:SetOwner(owner) self.owner = owner end
+function tip:IsOwned(owner) return self.owner == owner end
+function tip:SetText(text) self.text = text end
+function tip:Show() self.shown = true end
+function tip:Hide() self.shown = false end
 
 -- UI saves all 16 shared slots atomically; combat leaves both saved and protected values unchanged.
 SlashCmdList.PADRE("")
@@ -271,6 +273,86 @@ local dropField = window.boxes.PAD1.base
 local harmField = window.harmBoxes.PAD1.base
 assert(window.highestRank:GetChecked() and not window.focusEnabled:GetChecked())
 assert(dropField:GetText() == "2061" and harmField:GetText() == "")
+do
+    local debug = window.debugEnabled
+    local tabs = {}
+    for _, frame in ipairs(allFrames) do
+        if frame.parent == window and frame.icon then
+            frame.scripts.OnEnter(frame)
+            tabs[tip.text] = frame
+            frame.scripts.OnLeave(frame)
+        end
+    end
+    assert(tabs.Debug and tabs.Bindings and not debug.parent.shown and not debug:GetChecked())
+    local function press(key) edge(key, true); edge(key, false) end
+    local reloads = 0
+    C_UI = { Reload = function() reloads = reloads + 1 end }
+    ReloadUI = function() reloads = reloads + 10 end
+    edge("PADLSTICK", true); edge("PADRSTICK", true)
+    press("PADDUP"); press("PADDDOWN")
+    assert(not PadreProofTrace and reloads == 0, "shortcuts default off")
+    edge("PADLSTICK", false); edge("PADRSTICK", false)
+
+    dropField:SetText("Renew")
+    tabs.Debug.scripts.OnClick()
+    assert(debug.parent.shown and not dropField.parent.shown)
+    combat = true
+    debug:SetChecked(true); debug.scripts.OnClick(debug)
+    assert(not debug:GetChecked() and PadreSettings.debugEnabled == nil)
+    combat = false
+    debug:SetChecked(true); debug.scripts.OnClick(debug)
+    tabs.Bindings.scripts.OnClick()
+    assert(dropField.parent.shown and not debug.parent.shown and dropField:GetText() == "Renew")
+    assert(PadreSettings.debugEnabled and PadreSettings.PAD1.base == 2061 and not PadreProofTrace)
+    events.scripts.OnEvent(events, "PLAYER_LOGIN")
+    assert(not PadreProofTrace, "saved debug mode does not start tracing")
+    SlashCmdList.PADRE("settings")
+    assert(debug:GetChecked() and dropField:GetText() == "2061")
+
+    edge("PADDUP", true)
+    edge("PADRSTICK", true)
+    edge("PADDDOWN", true)
+    edge("PADLSTICK", true)
+    edge("PADDUP", true); edge("PADDDOWN", true) -- Held before the second stick.
+    edge("PADDUP", false); edge("PADDDOWN", false)
+    press("PADDLEFT"); press("PADDRIGHT")
+    assert(not PadreProofTrace and reloads == 0)
+    buttons[indexes.PADRSTICK] = false -- Lost release: tracked both, physical one.
+    press("PADDUP"); press("PADDDOWN")
+    assert(not PadreProofTrace and reloads == 0)
+    edge("PADRSTICK", false); edge("PADRSTICK", true)
+    edge("PADDUP", true)
+    local capture = assert(PadreProofTrace)
+    edge("PADDUP", true); edge("PADDUP", false)
+    assert(PadreProofTrace == capture and #capture > 0, "repeat and release do not stop trace")
+    combat = true
+    SlashCmdList.PADRE("trace on"); SlashCmdList.PADRE("trace off")
+    press("PADDUP"); edge("PADDDOWN", true)
+    assert(PadreProofTrace == capture and capture[#capture]:find("combat direction", 1, true) and reloads == 0)
+    combat = false
+    edge("PADDDOWN", true); edge("PADDDOWN", false)
+    assert(reloads == 0, "blocked combat shortcut does not queue or fire on repeat")
+    edge("PADDDOWN", true); edge("PADDDOWN", true); edge("PADDDOWN", false)
+    assert(reloads == 1, "prefer C_UI.Reload and fire once per press")
+    C_UI.Reload = true -- Exists but is not callable.
+    press("PADDDOWN")
+    assert(reloads == 11, "fall back to callable ReloadUI")
+    C_UI, ReloadUI = nil, nil
+    press("PADDDOWN")
+    press("PADDUP")
+    local stopped = #capture
+    combat = true
+    SlashCmdList.PADRE("trace on")
+    press("PADDUP")
+    combat = false
+    press("PADDRIGHT")
+    assert(PadreProofTrace == capture and #capture == stopped, "stopping preserves capture")
+    press("PADDUP")
+    assert(PadreProofTrace ~= capture, "starting replaces capture")
+    SlashCmdList.PADRE("trace off")
+    edge("PADLSTICK", false); edge("PADRSTICK", false)
+    PadreProofTrace = nil
+end
 local cursorKind, cleared = "item", false
 function GetCursorInfo() return cursorKind, 4, "spell", 2061 end
 function ClearCursor() cleared = true end
@@ -288,7 +370,7 @@ cleared = false
 harmField.scripts.OnReceiveDrag(harmField)
 assert(harmField:GetText() == "2061" and cleared, "harm accepts exact-rank drops while disabled")
 local save
-for _, frame in ipairs(allFrames) do if frame.parent == window and frame.text == "Save" then save = frame end end
+for _, frame in ipairs(allFrames) do if frame.parent == dropField.parent and frame.text == "Save" then save = frame end end
 assert(save)
 local names = { "PAD1", "PAD2", "PAD3", "PAD4" }
 local layerNames = { "base", "L2", "R2", "both" }
@@ -304,7 +386,7 @@ assert(castFrame.attrs["harm-spell-PAD1-base"] == nil and castFrame.attrs["focus
 combat = false
 window.focusEnabled:SetChecked(false)
 save.scripts.OnClick()
-assert(PadreSettings.harm.PAD1.base == 2061 and PadreSettings.focusEnabled == false)
+assert(PadreSettings.harm.PAD1.base == 2061 and PadreSettings.focusEnabled == false and PadreSettings.debugEnabled)
 assert(castFrame.attrs["harm-spell-PAD1-base"] == "Flash Heal(Rank 1)" and castFrame.attrs["focus-enabled"] == false)
 for i, face in ipairs(names) do
     for j, layer in ipairs(layerNames) do
@@ -346,7 +428,7 @@ PadreSettings = { PAD1 = { base = 2061, L2 = 139, R2 = 2054, both = 17 } }
 events.scripts.OnEvent(events, "PLAYER_LOGIN")
 assert(not castFrame.attrs["spell-PAD2-base"])
 
-assert(not next(temporary) and not PadreProofTrace and not frames.PadreHeaderProbe)
+assert(not next(temporary) and not PadreProofTrace)
 assert(not inputFrame.refs.group1)
 assert(edge("PAD1", true) == nil)
 local function castMacro(face, prefix, clause)
@@ -501,7 +583,7 @@ end
 
 -- A passive preview samples settled state on a frame tick, even during lockdown.
 -- No edge delivery or pad snapshot timing at the binding click is assumed.
-combat, group = true, nil
+group = nil
 local publications = {}
 local function sampled(expected, count)
     update(0.016)
@@ -516,6 +598,7 @@ local readsBeforePreview = previewReads
 update(0.016)
 assert(previewReads == readsBeforePreview and #publications == 0)
 SlashCmdList.PADRE("trace on")
+combat = true
 edge("PADLSTICK", true)
 assert(#publications == 0, "preview must not depend on snapshot timing inside the secure edge")
 sampled("player", 1)
@@ -527,7 +610,9 @@ assert(known == "player")
 sampled("player", 1)
 assert(otherCalls == 0, "subscription does not replay the current value")
 stopOther()
+combat = false
 SlashCmdList.PADRE("trace on")
+combat = true
 assert(PadreProofTrace[1]:find("recipient-start unit=player", 1, true))
 cast("player", 2061)
 assert(PadreProofTrace[#PadreProofTrace - 1]:find("unit=player spell=Flash Heal(Rank 1) result=route", 1, true))
@@ -595,7 +680,9 @@ sampled("player", 20)
 edge("PADLSTICK", false)
 sampled(nil, 21)
 unsubscribe()
+combat = false
 SlashCmdList.PADRE("trace off")
+combat = true
 readsBeforePreview = previewReads
 edge("PADLSTICK", true)
 update(0.016)
@@ -613,31 +700,6 @@ stopRestarted()
 edge("PADLSTICK", false)
 edge("PADDLEFT", false)
 combat = false
-
-local oldPrint, watchLine = print
-print = function(line) watchLine = line end
-combat = true
-SlashCmdList.PADRE("padwatch on")
-edge("PADDUP", true); edge("PADLSTICK", true); edge("PADRSTICK", true)
-update(0.1)
-assert(watchLine == "Padre padwatch: combat L3=down R3=down D-up=down")
-watchLine = nil
-update(0.1)
-assert(watchLine == nil, "unchanged samples should not print")
-buttons[indexes.PADDUP] = nil
-update(0.1)
-assert(watchLine == "Padre padwatch: combat L3=down R3=down D-up=unavailable")
-edge("PADDUP", false); edge("PADLSTICK", false)
-update(0.1)
-assert(watchLine == "Padre padwatch: combat L3=up R3=down D-up=up")
-edge("PADRSTICK", false)
-update(0.1)
-assert(watchLine == "Padre padwatch: combat L3=up R3=up D-up=up")
-SlashCmdList.PADRE("padwatch off")
-local stoppedReads = mappedReads
-update(0.1)
-assert(mappedReads == stoppedReads)
-print, combat = oldPrint, false
 
 -- The peace-only watch reads only while active and disarms after recovery.
 SlashCmdList.PADRE("trace on")
@@ -689,8 +751,8 @@ update(1)
 assert(mappedReads == reads and not next(temporary), "normal release needs no watch read")
 
 -- In combat, a missed secure release still recovers on intercepted input.
-combat = true
 SlashCmdList.PADRE("trace on")
+combat = true
 for _, recovery in ipairs({ { "PADDUP", true }, { "PADDUP", false }, { "PAD1", true }, { "PAD1", false }, { "PADRSTICK", false } }) do
     edge("PADLSTICK", true)
     edge("PADDUP", true)
@@ -723,13 +785,13 @@ for _, recovery in ipairs({ { "PADDUP", true }, { "PADDUP", false }, { "PAD1", t
     edge("PADLSTICK", false, "CTRL-SHIFT-")
     assert(not next(temporary))
 end
-SlashCmdList.PADRE("trace off")
 combat = false
+SlashCmdList.PADRE("trace off")
 
 -- Secure watchdog: manual driver looks, not simulated client timing.
 do
-    combat = true
     SlashCmdList.PADRE("trace on")
+    combat = true
     local owner = inputFrame.refs.held
     local state = "state-padre-release"
     local readPad = GetGamePadState
@@ -805,8 +867,8 @@ do
     buttons[indexes.PADLSTICK] = false
     assert(edge("PAD1", true) == false and not next(temporary) and owner:GetAttribute(state) == "idle",
         "an intercepted edge before the tick still recovers and disarms the watchdog")
-    SlashCmdList.PADRE("trace off")
     combat = false
+    SlashCmdList.PADRE("trace off")
     edge("PADLSTICK", true)
     buttons[indexes.PADLSTICK] = false
     update(0.1)
@@ -900,19 +962,7 @@ edge("PADLSTICK", false); edge("PADRSTICK", false)
 PadreSettings.focusEnabled = true
 events.scripts.OnEvent(events, "PLAYER_LOGIN")
 
--- Probe mode has a different, actionless click target, even on a failed secure read.
-combat = true
-SlashCmdList.PADRE("probe on")
-assert(not frames.PadreHeaderProbe)
-combat = false
-edge("PADLSTICK", true)
-SlashCmdList.PADRE("probe on")
-assert(not frames.PadreHeaderProbe)
-cast("player", 2061)
-edge("PADLSTICK", false)
-SlashCmdList.PADRE("probe on")
-local probe = assert(frames.PadreHeaderProbe)
-assert(not inputFrame.refs.group1 and not inputFrame.refs["raid-self"], "probe started outside raid")
+-- Live raid routing uses secure headers and waits for an unambiguous self header.
 local function header(id) return assert(inputFrame.refs[type(id) == "number" and "group" .. id or id]) end
 local function mockSlots(id, ...)
     local slots = { ... }
@@ -923,17 +973,7 @@ local function mockSlots(id, ...)
         if h.refs[key] then h.refs[key].attrs.unit = slots[i] end
     end
 end
-local function lastRow() return assert(PadreProofTrace[#PadreProofTrace]) end
-local function probePress(expected, face, prefix)
-    face = face or "PAD1"
-    assert(temporary[(prefix or "") .. face][1] == probe:GetName())
-    assert(edge(face, true, prefix) == false and lastRow():find(expected, 1, true), lastRow())
-    local row = lastRow()
-    assert(edge(face, false, prefix) == false and lastRow():find("edge " .. face .. " up", 1, true))
-    return row
-end
-edge("PADLSTICK", true)
-probePress("result=not-in-raid")
+assert(not inputFrame.refs.group1 and not inputFrame.refs["raid-self"])
 assert(events.events.GROUP_ROSTER_UPDATE)
 group, roster[3] = "raid", nil
 events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
@@ -947,8 +987,7 @@ end
 mockSlots(1, "raid1", "raid4", "raid6", "raid8", "raid10")
 mockSlots(2, "raid2", "raid3", "raid5", "raid7", "raid9")
 edge("PADRSTICK", true)
-edge("PADLSTICK", false)
-probePress("result=own-subgroup-unavailable self-header=- self-header-status=no-header-ref")
+cast(false) -- Subgroup buttons cannot route before the self header exists.
 combat, roster[3] = true, "Decayed Cain"
 events.scripts.OnEvent(events, "GROUP_ROSTER_UPDATE")
 assert(not inputFrame.refs["raid-self"])
@@ -959,89 +998,6 @@ mockSlots("raid-self", selfUnit)
 edge("PADRSTICK", false)
 local columns = { { "PADLSTICK", "player", "raid2", "raid5", "raid7", "raid9" },
     { "PADRSTICK", "raid1", "raid4", "raid6", "raid8", "raid10" } }
-for _, column in ipairs(columns) do
-    edge(column[1], true)
-    for seat, direction in ipairs(directions) do
-        if direction then edge(direction, true) end
-        local row = probePress("unit=" .. column[seat + 1] .. " result=", "PAD" .. ((seat - 1) % 4 + 1))
-        assert(row:find("seat=" .. seat .. " ", 1, true) and row:find("raid3(self):Nameraid3", 1, true))
-        assert(row:find("self-header=raid3 self-header-status=ok", 1, true))
-        if direction then edge(direction, false) end
-    end
-    edge(column[1], false)
-end
-
-mockSlots(1, "raid1", "raid2", "raid6", "raid8", "raid10")
-mockSlots(2, "raid3", "raid4", "raid5", "raid7", "raid9")
-edge("PADLSTICK", true)
-edge("PADDUP", true)
-probePress("group=2 slot=2 unit=raid4 result=read")
-edge("PADDUP", false)
-edge("PADLSTICK", false)
-
-mockSlots("raid-self")
-edge("PADRSTICK", true)
-probePress("result=own-subgroup-unavailable self-header=- self-header-status=empty")
-edge("PADRSTICK", false)
-mockSlots("raid-self", selfUnit)
-
-combat = true
-mockSlots(1, "raid3", "raid4", "raid5", "raid7", "raid9")
-mockSlots(2, "raid1", "raid2")
-edge("PADRSTICK", true)
-assert(probePress("group=2 slot=1 unit=raid1 result=read"):find("combat probe", 1, true))
-edge("PADDLEFT", true)
-probePress("group=2 slot=5 unit=- result=empty")
-edge("PADDLEFT", false)
-missing = "raid1"
-probePress("group=2 slot=1 unit=raid1 result=unit-missing")
-missing = nil
-mockSlots(2, "player", "raid2")
-probePress("group=2 slot=1 unit=- result=invalid-unit")
-mockSlots(8, "raid8")
-probePress("result=unsupported-layout")
-edge("PADRSTICK", false)
-mockSlots(2)
-edge("PADRSTICK", true)
-probePress("group=8 slot=1 unit=raid8 result=read")
-edge("PADDUP", true)
-probePress("group=8 slot=2 unit=- result=no-child-ref")
-edge("PADDUP", false)
-edge("PADRSTICK", false)
-mockSlots(8)
-edge("PADRSTICK", true)
-probePress("result=other-subgroup-unavailable")
-header(2).shown = false
-probePress("result=header-unavailable")
-header(2).shown = true
-edge("PADLSTICK", true)
-assert(castFrame.attrs["focus-enabled"] == true)
-probePress("result=both-sticks")
-edge("PADRSTICK", false)
-
--- A late click sent to the old action target is also vetoed in probe mode.
-local route = temporary.PAD1
-probePress("unit=player result=self")
-temporary.PAD1 = { castFrame:GetName(), "PAD1" }
-assert(edge("PAD1", true) == false and not castFrame.attrs.type)
-temporary.PAD1 = route
-local failure = header(1).refs.child1
-local getAttribute = failure.GetAttribute
-failure.GetAttribute = function() error("mocked secure read failed") end
-local ok, err = pcall(edge, "PAD1", true)
-assert(not ok and err:find("mocked secure read failed", 1, true))
-assert(lastRow():find("probe-start PAD1", 1, true) and not (probe.attrs.type or castFrame.attrs.type))
-failure.GetAttribute = getAttribute
-probe.CallMethod = nil
-assert(edge("PAD1", true) == false and not (probe.attrs.type or castFrame.attrs.type))
-buttons[indexes.PADLSTICK] = false
-assert(edge("PAD1", true) == false and not inputFrame.attrs.PADLSTICK)
-assert(not next(temporary) and edge("PAD1", true) == nil)
-
--- Mock only: restore the cast target and exercise the provisional path against the same live frame refs.
-inputFrame.attrs["face-target"] = castFrame:GetName()
-mockSlots(1, "raid1", "raid4", "raid6", "raid8", "raid10")
-mockSlots(2, "raid2", "raid3", "raid5", "raid7", "raid9")
 for _, enabled in ipairs({ true, false }) do
     combat = false
     PadreSettings.focusEnabled = enabled
@@ -1144,7 +1100,7 @@ edge("PADDUP", false)
 edge("PADLSTICK", false)
 assert(not next(temporary))
 
--- Login in raid and party-to-raid transitions need no slash command or probe.
+-- Login in raid and party-to-raid transitions need no slash command.
 for _, scenario in ipairs({ "reload", "join", "combat join" }) do
     combat, group, roster[3] = false, scenario == "reload" and "raid" or "party", "Decayed Cain"
     inputFrame, castFrame, events = loadAddon()
@@ -1171,7 +1127,7 @@ for _, scenario in ipairs({ "reload", "join", "combat join" }) do
         events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
     end
     assert(header("raid-self").attrs.nameList == "Decayed Cain")
-    assert(not frames.PadreHeaderProbe and not PadreProofTrace)
+    assert(not PadreProofTrace)
     for id = 1, 8 do mockSlots(id) end
     mockSlots(2, selfUnit, "raid5")
     mockSlots(4, "raid4")
@@ -1234,8 +1190,7 @@ for _, stick in ipairs({ "L3", "R3" }) do
 end
 snapshot.L3[2] = "raid40"
 assert(PadreGetRaidSeatSnapshot().L3[2] == "raid8", "callers must only receive fresh copies")
-assert(not next(temporary) and not frames.PadreHeaderProbe and not PadreProofTrace)
-assert(inputFrame.attrs["face-target"] == castFrame:GetName() and not castFrame.attrs.type)
+assert(not next(temporary) and not PadreProofTrace and not castFrame.attrs.type)
 
 local function unavailable(expected)
     local seats, reason = PadreGetRaidSeatSnapshot()
@@ -1314,13 +1269,6 @@ local tabWindow = frames.PadreSettingsWindow
 local dropdown, empty = frames.PadreUnitFramesDebuffDropdown, frames.PadreUnitFramesEmptySeatsDropdown
 local healthColor = frames.PadreUnitFramesHealthColorDropdown
 local tabs, tabSave, close, move, solo, replace = {}
-local tip = {}
-GameTooltip = tip
-function tip:SetOwner(owner) self.owner = owner end
-function tip:IsOwned(owner) return self.owner == owner end
-function tip:SetText(text) self.text = text end
-function tip:Show() self.shown = true end
-function tip:Hide() self.shown = false end
 for _, frame in ipairs(allFrames) do
     if frame.parent == tabWindow and frame.icon then
         local point = frame.point
@@ -1332,14 +1280,14 @@ for _, frame in ipairs(allFrames) do
         assert(not tip.shown)
     end
     if frame.parent and frame.parent.parent == tabWindow and frame.text == "Save" then tabSave = frame end
-    if frame.parent and frame.parent.parent == tabWindow and frame.text == "Close" then close = frame end
+    if frame.parent == dropdown.parent and frame.text == "Close" then close = frame end
     if frame.parent and frame.parent.parent == tabWindow and frame.text == "Move" then move = frame end
     if frame.parent == dropdown.parent and frame.template == "UICheckButtonTemplate" then
         if frame.Text.text == "Show when solo" then solo = frame end
         if frame.Text.text == "Replace Blizzard party frames" then replace = frame end
     end
 end
-assert(tabs.Bindings and tabs["Unit Frames"] and tabSave and close and move and solo and replace)
+assert(tabs.Bindings and tabs["Unit Frames"] and tabs.Debug and tabSave and close and move and solo and replace)
 local helpDraft, harmDraft = tabWindow.boxes.PAD1.base, tabWindow.harmBoxes.PAD1.base
 local focus = not tabWindow.focusEnabled:GetChecked()
 helpDraft:SetText("139")

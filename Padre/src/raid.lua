@@ -66,7 +66,7 @@ function raid.prepareRaidHeaders(input)
     end
 end
 
--- Shared by the action, no-cast probe, and seat readback. No readback feeds routing.
+-- Shared by the action and seat readback. No readback feeds routing.
 local checkRaidToken = [=[
     local index = type(token) == "string" and tonumber(token:match("^raid([1-9]%d?)$"))
     local status
@@ -78,14 +78,12 @@ local checkRaidToken = [=[
 ]=]
 local readRaidLayout = [=[
     local ownHeader = inputOwner:GetFrameRef("raid-self")
-    local selfHeaderStatus = ownHeader and "hidden" or "no-header-ref"
     if ownHeader and ownHeader:IsVisible() then
         local child = ownHeader:GetFrameRef("child1")
         local token = child and child:GetAttribute("unit")
     ]=] .. checkRaidToken .. [=[
         local second = ownHeader:GetFrameRef("child2")
-        selfHeaderStatus = status or (second and second:GetAttribute("unit") ~= nil and "multiple-units")
-        if not selfHeaderStatus then selfUnit, selfHeaderStatus = token, "ok" end
+        if not status and not (second and second:GetAttribute("unit") ~= nil) then selfUnit = token end
     end
 
     local own, selfSlot, selfCount, other, populated, incomplete = nil, nil, 0, nil, 0, false
@@ -93,7 +91,6 @@ local readRaidLayout = [=[
         local header = inputOwner:GetFrameRef("group" .. id)
         if not header or not header:IsVisible() or not header:GetFrameRef("child1") then
             incomplete = true
-            if snapshot then snapshot = snapshot .. "header-unavailable;" end
         else
             local occupied, hasSelf = false, false
             for i = 1, 5 do
@@ -105,17 +102,11 @@ local readRaidLayout = [=[
                         own, selfSlot, selfCount, hasSelf = id, i, selfCount + 1, true
                     end
                 end
-                if snapshot then
-                ]=] .. checkRaidToken .. [=[
-                    local label = status == "unit-missing" and "!" .. token or status or token
-                    snapshot = snapshot .. label .. ","
-                end
             end
             if occupied then
                 populated = populated + 1
                 if not hasSelf then other = id end
             end
-            if snapshot then snapshot = snapshot .. ";" end
         end
     end
 
@@ -150,8 +141,7 @@ local readRaidSeat = [=[
     end
 ]=]
 
--- Cast/probe supply inputOwner, l3, directionIndex, and locals for unit/result/group/slot/selfUnit.
--- An initialized snapshot enables layout tracing; the probe also reads selfHeaderStatus.
+-- Cast supplies inputOwner, l3, directionIndex, and locals for unit/result/group/slot/selfUnit.
 raid.readRaid = readRaidLayout .. readRaidSeat
 local readRaidSeats = [=[
     if not self.CallMethod then return end
@@ -159,7 +149,7 @@ local readRaidSeats = [=[
         self:CallMethod("receiveRaidSeats", PlayerInGroup and "not-in-raid" or "group-state-unavailable")
         return
     end
-    local inputOwner, selfUnit, snapshot = self
+    local inputOwner, selfUnit = self
 ]=] .. readRaidLayout .. [=[
     if layoutStatus then
         self:CallMethod("receiveRaidSeats", layoutStatus)
