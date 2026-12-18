@@ -3,6 +3,57 @@ local bindings = ns.bindings
 if not bindings then return end
 
 local config, trace, raid = ns.config, ns.trace, ns.raid
+local function closeRegistration()
+    local routes = bindings.routes
+    bindings.routes = nil
+    local claims = { one = {}, both = {} }
+    local directions = {}
+    for _, key in ipairs(bindings.directions) do directions[key] = true end
+    for _, route in ipairs(routes) do
+        local mode, key, label = claims[route.stick], route.key, route.label
+        assert(mode and (key == "face" or directions[key]), "Padre: invalid chord claim")
+        assert(type(label) == "string" and label ~= "", "Padre: missing route label")
+        local previous = mode[key]
+        if previous then
+            error("Padre: duplicate chord claim: " .. route.stick .. "/" .. key
+                .. " (" .. previous.label .. ", " .. label .. ")")
+        end
+        mode[key] = route
+    end
+    for _, route in ipairs(routes) do
+        if route.key == "face" then
+            assert(type(route.secure) == "string" and route.secure ~= "" and not route.callback,
+                "Padre: invalid secure route: " .. route.label)
+        else
+            assert(route.stick == "both" and type(route.callback) == "function" and not route.secure,
+                "Padre: invalid direction route: " .. route.label)
+        end
+    end
+    for stick, mode in pairs(claims) do
+        assert(mode.face, "Padre: missing " .. stick .. " stick face route")
+    end
+    return claims
+end
+
+local events = CreateFrame("Frame")
+local installRoutes
+events:RegisterEvent("PLAYER_LOGIN")
+events:SetScript("OnEvent", function(self)
+    self:UnregisterEvent("PLAYER_LOGIN")
+    local claims = closeRegistration()
+    if installRoutes then installRoutes(claims) end
+end)
+
+local faceIndexes = {}
+for _, key in ipairs(bindings.faces) do
+    local index = C_GamePad.ButtonBindingToIndex(key)
+    if not index or index < 0 then
+        print("Padre: proof disabled; missing gamepad button index for " .. key)
+        return
+    end
+    faceIndexes[key] = index + 1
+end
+
 local routing = {}
 ns.routing = routing
 
@@ -16,24 +67,16 @@ input.record, cast.record = trace.record, trace.record
 input.recordEdge, cast.recordEdge = trace.edge, trace.edge
 SecureHandlerSetFrameRef(input, "held", held)
 
-function input:debugShortcut(button)
-    if InCombatLockdown() or not config.isDebugEnabled() then return end
-    if button == "PADDUP" then
-        trace.setEnabled(not trace.isEnabled())
-        return
-    end
-    if button ~= "PADDDOWN" then return end
-    local reload = C_UI and C_UI.Reload
-    if type(reload) ~= "function" then reload = ReloadUI end
-    if type(reload) == "function" then reload() end
-end
 local function setChordAttributes(frame)
     for key, index in pairs(bindings.indexes) do frame:SetAttribute("index-" .. key, index) end
     for i, key in ipairs(bindings.directions) do frame:SetAttribute("direction-" .. i, key) end
 end
 setChordAttributes(cast)
 setChordAttributes(input)
-for i, key in ipairs(bindings.faces) do input:SetAttribute("face-" .. i, key) end
+for i, key in ipairs(bindings.faces) do
+    input:SetAttribute("face-" .. i, key)
+    input:SetAttribute("index-" .. key, faceIndexes[key])
+end
 for i, prefix in ipairs(bindings.modifierPrefixes) do input:SetAttribute("prefix-" .. i, prefix) end
 
 bindings.attachReleaseWatch(input, held, trace.record)
@@ -46,10 +89,11 @@ function PadreGetRaidSeatSnapshot()
     return raid.getSeatSnapshot(input)
 end
 
-local readPad = [=[
+local samplePad = [=[
     local state = GetGamePadState and GetGamePadState()
-    local pad = state and state.buttons
+    pad = state and state.buttons
 ]=]
+local readPad = "local pad\n" .. samplePad
 local bothSticksUp = [=[pad and pad[inputOwner:GetAttribute("index-PADLSTICK")] == false
         and pad[inputOwner:GetAttribute("index-PADRSTICK")] == false]=]
 local armWatchdog = [=[
@@ -97,7 +141,17 @@ held:SetAttribute("_onstate-padre-release", [=[
 ]=])
 if RegisterStateDriver then RegisterStateDriver(held, "padre-release", "idle") end
 
-input:SetAttribute("_onclick", [=[
+-- A down consumes readiness even if later chord checks or lockdown veto it.
+-- shortcut: a missed up during stable overrides needs a delivered up or the next stick transition; recover sooner only with trusted up observation.
+local freshPress = [=[
+    local attr = "ready-" .. button
+    local ready = inputOwner:GetAttribute(attr)
+    local pressed = pad and pad[inputOwner:GetAttribute("index-" .. button)]
+    inputOwner:SetAttribute(attr, not down)
+    local fresh = down and ready and pressed == true
+]=]
+
+local onClick = [=[
     local edge = down and "down" or "up"
     local isStick = button == "PADLSTICK" or button == "PADRSTICK"
     if self.CallMethod then
@@ -106,41 +160,41 @@ input:SetAttribute("_onclick", [=[
     end
     local inputOwner = self
     if not isStick then
-    ]=] .. readPad .. recoverOverrides .. [=[
+    ]=] .. readPad .. recoverOverrides .. freshPress .. [=[
         local left, right = self:GetAttribute("PADLSTICK"), self:GetAttribute("PADRSTICK")
         if left or right then
             local owner = self:GetFrameRef("held")
         ]=] .. armWatchdog .. [=[
         end
         if self.CallMethod then self:CallMethod("record", "direction", button .. " " .. edge) end
-        if not (left and right) or (button ~= "PADDUP" and button ~= "PADDDOWN") then return end
-
-        local attr = "debug-ready-" .. button
-        local ready = self:GetAttribute(attr)
-        local pressed = pad and pad[self:GetAttribute("index-" .. button)]
-        self:SetAttribute(attr, not down and pressed == false)
-        if not down or not ready or pressed ~= true or not self.CallMethod then return end
-        if pad[self:GetAttribute("index-PADLSTICK")] ~= true
-            or pad[self:GetAttribute("index-PADRSTICK")] ~= true then return end
-        self:CallMethod("debugShortcut", button)
+        if fresh and left and right and self:GetAttribute("direction-route-" .. button) and self.CallMethod
+            and pad[self:GetAttribute("index-PADLSTICK")] == true
+            and pad[self:GetAttribute("index-PADRSTICK")] == true then
+            self:CallMethod("dispatchDirection", button)
+        end
         return
     end
 
-    -- Keep normal stick presses and final releases on the edge-driven path.
-    if not down and self:GetAttribute(button == "PADLSTICK" and "PADRSTICK" or "PADLSTICK") then
-    ]=] .. readPad .. recoverOverrides .. [=[
+    local wasHeld = self:GetAttribute("PADLSTICK") or self:GetAttribute("PADRSTICK") or false
+    local otherHeld = self:GetAttribute(button == "PADLSTICK" and "PADRSTICK" or "PADLSTICK")
+    local changed = (self:GetAttribute(button) and true or false) ~= (down and true or false)
+    local isHeld = down or otherHeld or false
+    local pad
+    if isHeld and (changed or not down) then
+    ]=] .. samplePad .. [=[
+        if not down then
+        ]=] .. recoverOverrides .. [=[
+        end
+        if changed then
+            -- Native bindings may own earlier edges. Seed only from known-up buttons.
+            for i = 1, 4 do
+                local direction, face = self:GetAttribute("direction-" .. i), self:GetAttribute("face-" .. i)
+                self:SetAttribute("ready-" .. direction, pad and pad[self:GetAttribute("index-" .. direction)] == false)
+                self:SetAttribute("ready-" .. face, pad and pad[self:GetAttribute("index-" .. face)] == false)
+            end
+        end
     end
-
-    local left, right = self:GetAttribute("PADLSTICK"), self:GetAttribute("PADRSTICK")
-    local wasHeld = left or right or false
     self:SetAttribute(button, down and true or false)
-    if down and not (left and right) and self:GetAttribute("PADLSTICK") and self:GetAttribute("PADRSTICK") then
-        -- A direction already held before the second stick needs a release before it can fire.
-    ]=] .. readPad .. [=[
-        self:SetAttribute("debug-ready-PADDUP", pad and pad[self:GetAttribute("index-PADDUP")] == false)
-        self:SetAttribute("debug-ready-PADDDOWN", pad and pad[self:GetAttribute("index-PADDDOWN")] == false)
-    end
-    local isHeld = self:GetAttribute("PADLSTICK") or self:GetAttribute("PADRSTICK") or false
     if wasHeld ~= isHeld then
         local owner = self:GetFrameRef("held")
         if isHeld then
@@ -154,7 +208,6 @@ input:SetAttribute("_onclick", [=[
                 end
             end
             -- A direction pressed before the stick may not send another edge to Padre.
-        ]=] .. readPad .. [=[
             if pad then
                 for i = 1, 4 do
                     local direction = self:GetAttribute("direction-" .. i)
@@ -176,16 +229,9 @@ input:SetAttribute("_onclick", [=[
     if self.CallMethod then
         self:CallMethod("record", "stick", button .. " " .. edge .. (isHeld and " overrides=on" or " overrides=off"))
     end
-]=])
+]=]
 
 -- Physical state, not the direction binding's edges, covers D-pad-first chords.
-local keyDown = "if not down then return false end\n"
-local requirePad = [=[
-    if not pad then
-        if self.CallMethod then self:CallMethod("record", event, button .. " result=pad-state-unavailable") end
-        return false
-    end
-]=]
 local readChord = [=[
     local l3 = pad[self:GetAttribute("index-PADLSTICK")]
     local r3 = pad[self:GetAttribute("index-PADRSTICK")]
@@ -210,15 +256,12 @@ local readChord = [=[
         end
     end
 
-    if l3 == nil or r3 == nil or layer == "unknown" then
+    local chordUnavailable = l3 == nil or r3 == nil or layer == "unknown"
+    if chordUnavailable then
         result = "pad-state-unavailable"
     elseif stick == "both" then
-        if event ~= "face" or not self:GetAttribute("focus-enabled") then
-            result = "both-sticks"
-        elseif not inputOwner:GetAttribute("PADLSTICK") or not inputOwner:GetAttribute("PADRSTICK") then
+        if not inputOwner:GetAttribute("PADLSTICK") or not inputOwner:GetAttribute("PADRSTICK") then
             result = "stick-state-mismatch"
-        elseif not result and direction then
-            result = "focus-direction-held"
         end
     elseif stick == "none" then
         result = "no-stick"
@@ -228,58 +271,30 @@ local readChord = [=[
     end
 ]=]
 
-local readPartySeat = [=[
-    if l3 and not directionIndex then
-        unit = "player"
-    elseif l3 and groupMode == "party" then
-        unit = "party" .. directionIndex
-    end
-]=]
-local checkRecipient = [=[
-    if not result then
-        if not unit then result = "no-recipient"
-        elseif not UnitExists(unit) then result = "unit-missing" end
-    end
-]=]
-
-SecureHandlerWrapScript(cast, "OnClick", input, [=[
+local function wrapCast(claims)
+    -- Inline the registered snippets; no ordinary Lua selects secure actions.
+    SecureHandlerWrapScript(cast, "OnClick", input, [=[
     self:SetAttribute("type", nil)
     self:SetAttribute("macrotext", nil)
-    local inputOwner, event = control, "face"
+    local inputOwner = control
     if self.CallMethod then
         self:CallMethod("recordEdge", button, down, inputOwner:GetAttribute("PADLSTICK") and true or false,
             inputOwner:GetAttribute("PADRSTICK") and true or false)
     end
-]=] .. readPad .. recoverOverrides .. keyDown .. requirePad .. readChord .. [=[
-    local unit, spell, clause
-    if not result then
-        local binding = button .. "-" .. layer
-        spell = self:GetAttribute("spell-" .. binding)
-        if stick == "both" then
-            local harm = self:GetAttribute("harm-spell-" .. binding)
-            if spell then clause = "[@focus,help] " .. spell end
-            if harm then clause = (clause and clause .. "; " or "") .. "[@focus,harm] " .. harm end
-            unit, result = "focus", clause and "route" or "blank-binding"
-        elseif not spell then
-            result = "blank-binding"
-        else
-            local groupMode = PlayerInGroup and (PlayerInGroup() or "solo")
-            if groupMode == "raid" then
-                if l3 and not directionIndex then
-                    unit = "player"
-                else
-                    local group, slot, selfUnit
-                ]=] .. raid.readRaid .. [=[
-                end
-            elseif groupMode == "solo" or groupMode == "party" then
-            ]=] .. readPartySeat .. [=[
-            else
-                result = "group-state-unavailable"
-            end
-        ]=] .. checkRecipient .. [=[
-            if not result then clause, result = "[@" .. unit .. "] " .. spell, "route" end
-        end
+]=] .. readPad .. recoverOverrides .. freshPress .. [=[
+    if not down then return false end
+    if not pad then
+        if self.CallMethod then self:CallMethod("record", "face", button .. " result=pad-state-unavailable") end
+        return false
     end
+]=] .. readChord .. [=[
+    local unit, clause, spell
+    if stick == "both" then
+    ]=] .. claims.both.face.secure .. [=[
+    elseif not result then
+    ]=] .. claims.one.face.secure .. [=[
+    end
+    result = result or (pressed == nil and "pad-state-unavailable" or "not-fresh-press")
     if self.CallMethod then
         self:CallMethod("record", "face", format("%s stick=%s direction=%s layer=%s unit=%s spell=%s result=%s",
             button, stick, direction or "none", layer, unit or "-", (stick == "both" and clause or spell) or "-", result))
@@ -292,32 +307,45 @@ SecureHandlerWrapScript(cast, "OnClick", input, [=[
     self:SetAttribute("type", nil)
     self:SetAttribute("macrotext", nil)
 ]=])
-
-ns.attachRecipientPreview(input, [=[
-    local inputOwner, event = self, "preview"
-]=] .. readChord .. [=[
-    if result then return end
-    local unit
-]=] .. readPartySeat .. checkRecipient .. [=[
-    if not result then return unit end
-]=])
-
--- A separate owner lets secure cleanup leave the permanent stick edges alone.
-for _, prefix in ipairs(bindings.modifierPrefixes) do
-    for _, key in ipairs(bindings.sticks) do
-        SetOverrideBindingClick(input, true, prefix .. key, input:GetName(), key)
-    end
 end
 
-local events = CreateFrame("Frame")
-events:RegisterEvent("PLAYER_LOGIN")
-events:RegisterEvent("PLAYER_REGEN_ENABLED")
-events:RegisterEvent("GROUP_ROSTER_UPDATE")
-events:SetScript("OnEvent", function(_, event)
+-- The companion subscribes during its ADDON_LOADED, before PLAYER_LOGIN.
+ns.attachRecipientPreview(input, "local inputOwner = self\n" .. readChord .. ns.castPreview)
+
+local function refresh(_, event)
     if event ~= "GROUP_ROSTER_UPDATE" then
         input:startReleaseWatch()
         if type(PadreSettings) ~= "table" then PadreSettings = {} end
         routing.applySettings(PadreSettings)
     end
     raid.prepareRaidHeaders(input)
-end)
+end
+
+installRoutes = function(claims)
+    wrapCast(claims)
+    input:SetAttribute("_onclick", onClick)
+    local hasDirectionRoute
+    for _, key in ipairs(bindings.directions) do
+        if claims.both[key] then
+            input:SetAttribute("direction-route-" .. key, true)
+            hasDirectionRoute = true
+        end
+    end
+    if hasDirectionRoute then
+        function input:dispatchDirection(direction)
+            if InCombatLockdown() then return end
+            local route = claims.both[direction]
+            if route and route.callback then route.callback() end
+        end
+    end
+    -- A separate owner lets secure cleanup leave the permanent stick edges alone.
+    for _, prefix in ipairs(bindings.modifierPrefixes) do
+        for _, key in ipairs(bindings.sticks) do
+            SetOverrideBindingClick(input, true, prefix .. key, input:GetName(), key)
+        end
+    end
+    events:SetScript("OnEvent", refresh)
+    events:RegisterEvent("PLAYER_REGEN_ENABLED")
+    events:RegisterEvent("GROUP_ROSTER_UPDATE")
+    refresh(events, "PLAYER_LOGIN")
+end

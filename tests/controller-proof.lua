@@ -196,21 +196,73 @@ function C_Spell.GetSpellSubtext(id)
 end
 function C_Spell.IsSpellDataCached(id) return id ~= 7001 end
 
-local function loadAddon()
+local function loadAddon(savedSettings, savedTrace, extraRoute)
     indexes, buttons = {}, {}
     permanent, temporary, frames, allFrames = {}, {}, {}, {}
-    PadreSettings, PadreProofTrace = nil, nil
+    PadreSettings, PadreProofTrace, UISpecialFrames = nil, nil, {}
+    PadreSubscribeRecipientPreview = nil
     local namespace = {}
     for line in io.lines("Padre/Padre.toc") do
         local file = line:match("^(%S+%.lua)$")
         if file then assert(loadfile("Padre/" .. file))("Padre", namespace) end
     end
+    local input, cast = assert(frames.PadreProofInput), assert(frames.PadreProofCast)
+    local function assertDirectionsOff()
+        for key in pairs(input.attrs) do
+            assert(not key:match("^direction%-route%-"), "unexpected direction route flag: " .. key)
+        end
+        assert(not input.dispatchDirection, "unexpected direction dispatcher")
+    end
+    local function fireAddonLoaded(name)
+        for _, frame in ipairs(allFrames) do
+            if frame.events and frame.events.ADDON_LOADED then
+                frame.scripts.OnEvent(frame, "ADDON_LOADED", name)
+            end
+        end
+    end
+    local bindings = namespace.bindings
+    local register, registered = bindings.register, 0
+    bindings.register = function(route)
+        registered = registered + 1
+        register(route)
+        if registered == 1 and extraRoute then register(extraRoute) end
+    end
+    PadreSettings, PadreProofTrace = savedSettings, savedTrace
+    fireAddonLoaded("Unrelated")
+    assert(registered == 0, "unrelated addon must not register shortcuts")
+    fireAddonLoaded("Padre")
+    local debugEnabled = savedSettings and savedSettings.debugEnabled == true
+    assert(registered == (debugEnabled and 2 or 0), "only Padre ADDON_LOADED registers enabled shortcuts")
+    for _, frame in ipairs(allFrames) do
+        assert(not frame.events or not frame.events.ADDON_LOADED, "diagnostic listener must unsubscribe")
+    end
+    bindings.register = register
+    assert(not next(permanent) and not next(temporary), "no overrides before route validation")
+    assert(not cast.before and not input.attrs._onclick, "secure dispatch is installed at login")
+    assert(type(PadreSubscribeRecipientPreview) == "function", "companion can subscribe before login")
+    assertDirectionsOff()
     for _, frame in ipairs(allFrames) do
         if frame.events and frame.events.PLAYER_LOGIN then
-            return frames.PadreProofInput, frames.PadreProofCast, frame, namespace.commands
+            frame.scripts.OnEvent(frame, "PLAYER_LOGIN")
+            if not debugEnabled then assertDirectionsOff() end
+            local ok, err = pcall(register, { label = "late", stick = "both", key = "PADDLEFT", callback = function() end })
+            assert(not ok and err:find("registration is closed", 1, true), tostring(err))
+            return input, cast, frame, namespace.commands
         end
     end
     error("missing PLAYER_LOGIN handler")
+end
+for _, duplicate in ipairs({
+    { label = "different callback", stick = "both", key = "PADDUP", callback = function() end },
+    { label = "different kind", stick = "both", key = "face", callback = function() end },
+}) do
+    loadAddon(nil, nil, duplicate) -- Disabled diagnostic routes do not participate in claims.
+    local ok, err = pcall(loadAddon, { debugEnabled = true }, nil, duplicate)
+    assert(not ok and err:find("duplicate chord claim", 1, true) and err:find(duplicate.label, 1, true), tostring(err))
+    assert(not next(permanent) and not next(temporary), "invalid routes must not install bindings")
+    local input = frames.PadreProofInput
+    assert(not input.attrs._onclick and not frames.PadreProofCast.before and not input.dispatchDirection,
+        "invalid routes must not install partial dispatch")
 end
 local inputFrame, castFrame, events, commands = loadAddon()
 local commandRan = false
@@ -223,7 +275,6 @@ SlashCmdList.PADRE("help")
 print = originalPrint
 assert(table.concat(helpLines, "\n"):find("see Debug", 1, true))
 assert(not frames.PadreSettingsWindow, "help should not open settings")
-events.scripts.OnEvent(events, "PLAYER_LOGIN")
 assert(type(PadreSettings) == "table")
 for _, face in ipairs({ "PAD1", "PAD2", "PAD3", "PAD4" }) do
     for _, layer in ipairs({ "base", "L2", "R2", "both" }) do
@@ -233,7 +284,7 @@ for _, face in ipairs({ "PAD1", "PAD2", "PAD3", "PAD4" }) do
 end
 assert(castFrame.attrs["focus-enabled"] == false)
 PadreSettings = { PAD1 = { base = 2061, L2 = 139, R2 = 2054, both = 17 } }
-events.scripts.OnEvent(events, "PLAYER_LOGIN")
+events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
 local input = snippet("self, button, down", inputFrame.attrs._onclick)
 local function edge(key, down, prefix)
     if indexes[key] then buttons[indexes[key]] = down end
@@ -289,6 +340,7 @@ do
     C_UI = { Reload = function() reloads = reloads + 1 end }
     ReloadUI = function() reloads = reloads + 10 end
     edge("PADLSTICK", true); edge("PADRSTICK", true)
+    assert(inputFrame.refs.held:GetAttribute("release-watch-armed"), "second stick arms even with Debug off")
     press("PADDUP"); press("PADDDOWN")
     assert(not PadreProofTrace and reloads == 0, "shortcuts default off")
     edge("PADLSTICK", false); edge("PADRSTICK", false)
@@ -298,16 +350,34 @@ do
     assert(debug.parent.shown and not dropField.parent.shown)
     combat = true
     debug:SetChecked(true); debug.scripts.OnClick(debug)
-    assert(not debug:GetChecked() and PadreSettings.debugEnabled == nil)
+    assert(not debug:GetChecked() and PadreSettings.debugEnabled == nil and reloads == 0)
     combat = false
+    local primaryReload = C_UI.Reload
+    C_UI.Reload, ReloadUI = false, false
+    local noReloadMessage
+    print = function(line) noReloadMessage = line end
     debug:SetChecked(true); debug.scripts.OnClick(debug)
-    tabs.Bindings.scripts.OnClick()
-    assert(dropField.parent.shown and not debug.parent.shown and dropField:GetText() == "Renew")
-    assert(PadreSettings.debugEnabled and PadreSettings.PAD1.base == 2061 and not PadreProofTrace)
-    events.scripts.OnEvent(events, "PLAYER_LOGIN")
+    print = originalPrint
+    assert(not debug:GetChecked() and PadreSettings.debugEnabled == nil and reloads == 0)
+    assert(noReloadMessage and noReloadMessage:find("UI reload is unavailable", 1, true))
+    C_UI.Reload = function()
+        assert(PadreSettings.debugEnabled == true and PadreSettings.PAD1.base == 2061)
+        primaryReload()
+    end
+    ReloadUI = function() reloads = reloads + 10 end
+    debug:SetChecked(true); debug.scripts.OnClick(debug)
+    assert(reloads == 1 and not inputFrame.dispatchDirection and dropField:GetText() == "Renew")
+    inputFrame, castFrame, events = loadAddon(PadreSettings, PadreProofTrace)
+    input = snippet("self, button, down", inputFrame.attrs._onclick)
+    assert(inputFrame.attrs["direction-route-PADDUP"] and inputFrame.attrs["direction-route-PADDDOWN"] and inputFrame.dispatchDirection)
+    assert(not inputFrame.attrs["direction-route-PADDLEFT"] and not inputFrame.attrs["direction-route-PADDRIGHT"])
     assert(not PadreProofTrace, "saved debug mode does not start tracing")
     SlashCmdList.PADRE("settings")
+    window = assert(frames.PadreSettingsWindow)
+    debug = window.debugEnabled
+    dropField = window.boxes.PAD1.base
     assert(debug:GetChecked() and dropField:GetText() == "2061")
+    reloads, C_UI.Reload = 0, primaryReload
 
     edge("PADDUP", true)
     edge("PADRSTICK", true)
@@ -351,7 +421,25 @@ do
     assert(PadreProofTrace ~= capture, "starting replaces capture")
     SlashCmdList.PADRE("trace off")
     edge("PADLSTICK", false); edge("PADRSTICK", false)
-    PadreProofTrace = nil
+    ReloadUI = function()
+        assert(PadreSettings.debugEnabled == false and PadreSettings.PAD1.base == 2061)
+        reloads = reloads + 10
+    end
+    debug:SetChecked(false); debug.scripts.OnClick(debug)
+    assert(reloads == 21 and inputFrame.attrs["direction-route-PADDUP"], "disable waits for reload")
+    inputFrame, castFrame, events = loadAddon(PadreSettings, PadreProofTrace)
+    input = snippet("self, button, down", inputFrame.attrs._onclick)
+    SlashCmdList.PADRE("settings")
+    window = assert(frames.PadreSettingsWindow)
+    dropField, harmField = window.boxes.PAD1.base, window.harmBoxes.PAD1.base
+    assert(PadreSettings.debugEnabled == false and not window.debugEnabled:GetChecked())
+    local savedTrace = PadreProofTrace
+    edge("PADLSTICK", true); edge("PADRSTICK", true)
+    assert(temporary.PADDUP and temporary.PADDDOWN, "Debug off does not give up D-pad ownership")
+    press("PADDUP"); press("PADDDOWN")
+    edge("PADLSTICK", false); edge("PADRSTICK", false)
+    assert(PadreProofTrace == savedTrace and reloads == 21)
+    PadreProofTrace, ReloadUI = nil, nil
 end
 local cursorKind, cleared = "item", false
 function GetCursorInfo() return cursorKind, 4, "spell", 2061 end
@@ -386,7 +474,7 @@ assert(castFrame.attrs["harm-spell-PAD1-base"] == nil and castFrame.attrs["focus
 combat = false
 window.focusEnabled:SetChecked(false)
 save.scripts.OnClick()
-assert(PadreSettings.harm.PAD1.base == 2061 and PadreSettings.focusEnabled == false and PadreSettings.debugEnabled)
+assert(PadreSettings.harm.PAD1.base == 2061 and PadreSettings.focusEnabled == false and PadreSettings.debugEnabled == false)
 assert(castFrame.attrs["harm-spell-PAD1-base"] == "Flash Heal(Rank 1)" and castFrame.attrs["focus-enabled"] == false)
 for i, face in ipairs(names) do
     for j, layer in ipairs(layerNames) do
@@ -412,12 +500,12 @@ assert(window.focusEnabled:GetChecked() and window.harmBoxes.PAD2.L2:GetText() =
 window.harmBoxes.PAD1.base:SetText(" ")
 save.scripts.OnClick()
 assert(PadreSettings.harm.PAD1.base == nil and castFrame.attrs["harm-spell-PAD1-base"] == nil)
--- Reload-style application replaces stale protected values, including cleared slots.
+-- Reapplying saved settings after combat replaces stale protected values, including cleared slots.
 castFrame.attrs["spell-PAD4-both"] = 1044
 castFrame.attrs["harm-spell-PAD1-base"] = "stale"
 castFrame.attrs["focus-enabled"] = false
 combat = true
-events.scripts.OnEvent(events, "PLAYER_LOGIN")
+events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
 assert(castFrame.attrs["spell-PAD4-both"] == 1044)
 assert(castFrame.attrs["harm-spell-PAD1-base"] == "stale" and castFrame.attrs["focus-enabled"] == false)
 combat = false
@@ -425,12 +513,13 @@ events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
 assert(castFrame.attrs["spell-PAD4-both"] == nil)
 assert(castFrame.attrs["harm-spell-PAD1-base"] == nil and castFrame.attrs["focus-enabled"] == true)
 PadreSettings = { PAD1 = { base = 2061, L2 = 139, R2 = 2054, both = 17 } }
-events.scripts.OnEvent(events, "PLAYER_LOGIN")
+events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
 assert(not castFrame.attrs["spell-PAD2-base"])
 
 assert(not next(temporary) and not PadreProofTrace)
 assert(not inputFrame.refs.group1)
 assert(edge("PAD1", true) == nil)
+assert(edge("PAD1", false) == nil)
 local function castMacro(face, prefix, clause)
     local expected = clause and "/cast " .. clause .. "\n/stopspelltarget"
     local macro = edge(face, true, prefix)
@@ -479,7 +568,7 @@ for _, binding in ipairs({
     { "6074", "Renew(Rank 2)" }, { "renew(rank 1)", "Renew(Rank 1)" }, { 7000, "Unranked" },
 }) do
     PadreSettings.PAD1.base = binding[1]
-    events.scripts.OnEvent(events, "PLAYER_LOGIN")
+    events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
     edge("PADDUP", true)
     cast("party1", binding[2])
     missing = "party1"
@@ -491,7 +580,7 @@ end
 for _, binding in ipairs({ "Unknown", "Renew(Rank 99)", "Renew; Flash Heal", "[@target] Renew",
     "Renew\n/cast Flash Heal", "Renew\r/run Print()", 0, 139.5, 7001, 7002, {} }) do
     PadreSettings.PAD1.base = binding
-    events.scripts.OnEvent(events, "PLAYER_LOGIN")
+    events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
     cast(false)
 end
 dropField:SetText("Renew\n/cast Flash Heal")
@@ -499,9 +588,10 @@ save.scripts.OnClick()
 castFrame.attrs.type, castFrame.attrs.macrotext = "macro", "/cast [@player] Renew"
 cast(false) -- Invalid edit cannot arm or reuse a macro, even after stale state.
 PadreSettings = { PAD1 = { base = 2061, L2 = 139, R2 = 2054, both = 17 } }
-events.scripts.OnEvent(events, "PLAYER_LOGIN")
+events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
 edge("PADLSTICK", false)
 assert(not next(temporary) and edge("PAD1", true) == nil)
+assert(edge("PAD1", false) == nil)
 assert(not PadreProofTrace, "disabled trace must capture nothing")
 
 SlashCmdList.PADRE("trace on")
@@ -538,6 +628,12 @@ assert(PadreProofTrace[beforeEchoFailure + 2]:find("result=route", 1, true))
 edge("PADRSTICK", true)
 cast(false)
 assert(PadreProofTrace[#PadreProofTrace - 1]:match("result=both%-sticks"))
+PadreSettings.focusEnabled = true
+events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
+cast(false)
+assert(PadreProofTrace[#PadreProofTrace - 1]:find("result=focus-direction-held", 1, true))
+PadreSettings.focusEnabled = nil
+events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
 assert(mappedReads == 0)
 edge("PADRSTICK", false)
 assert(mappedReads == 0 and PadreProofTrace[#PadreProofTrace]:find(
@@ -545,6 +641,7 @@ assert(mappedReads == 0 and PadreProofTrace[#PadreProofTrace]:find(
 cast("party1", 2061)
 assert(edge("PAD2", true) == false)
 assert(PadreProofTrace[#PadreProofTrace]:match("result=blank%-binding"))
+edge("PAD2", false)
 missing = "party1"
 cast(false)
 assert(PadreProofTrace[#PadreProofTrace - 1]:match("result=unit%-missing"))
@@ -572,6 +669,7 @@ print = tracePrint
 assert(not next(temporary) and PadreProofTrace[#PadreProofTrace] == last and mappedReads == reads
     and previewReads == previewReadsBefore)
 assert(edge("PADDUP", false) == nil and edge("PAD1", true) == nil)
+assert(edge("PAD1", false) == nil)
 
 local function update(elapsed)
     updating = true
@@ -617,6 +715,7 @@ assert(PadreProofTrace[1]:find("recipient-start unit=player", 1, true))
 cast("player", 2061)
 assert(PadreProofTrace[#PadreProofTrace - 1]:find("unit=player spell=Flash Heal(Rank 1) result=route", 1, true))
 assert(edge("PAD2", true) == false and PadreProofTrace[#PadreProofTrace]:find("result=blank-binding", 1, true))
+edge("PAD2", false)
 sampled("player", 1)
 edge("PADDUP", true)
 sampled(nil, 2) -- Empty seat solo; never falls back to self.
@@ -728,6 +827,7 @@ update(0.1)
 assert(not next(temporary) and inputFrame.attrs.PADLSTICK == false and inputFrame.attrs.PADRSTICK == false)
 assert(PadreProofTrace[#PadreProofTrace]:find("proactive-recovery overrides=off", 1, true))
 assert(edge("PAD1", true) == nil, "next face press is not intercepted")
+edge("PAD1", false)
 reads = mappedReads
 update(1)
 assert(mappedReads == reads)
@@ -780,6 +880,7 @@ for _, recovery in ipairs({ { "PADDUP", true }, { "PADDUP", false }, { "PAD1", t
     assert(PadreProofTrace[#PadreProofTrace]:find(
         "recovery " .. key .. " overrides=off", 1, true))
     assert(edge("PADDUP", false) == nil and edge("PAD1", true) == nil)
+    edge("PAD1", false)
     edge("PADLSTICK", true, "CTRL-SHIFT-")
     cast("player", 2061)
     edge("PADLSTICK", false, "CTRL-SHIFT-")
@@ -840,7 +941,7 @@ do
     edge("PADLTRIGGER", true)
     assert(edge("PAD1", true, "SHIFT-") == nil and edge("PADDUP", true) == nil,
         "watchdog neither replays nor consumes the next input")
-    edge("PADLTRIGGER", false); edge("PADDUP", false)
+    edge("PADLTRIGGER", false); edge("PADDUP", false); edge("PAD1", false)
 
     edge("PADLSTICK", true); edge("PADRSTICK", true)
     owner:driverLook()
@@ -867,6 +968,7 @@ do
     buttons[indexes.PADLSTICK] = false
     assert(edge("PAD1", true) == false and not next(temporary) and owner:GetAttribute(state) == "idle",
         "an intercepted edge before the tick still recovers and disarms the watchdog")
+    edge("PAD1", false)
     combat = false
     SlashCmdList.PADRE("trace off")
     edge("PADLSTICK", true)
@@ -899,7 +1001,7 @@ local focusHarm = { base = 6074, L2 = 9472, R2 = 7000, both = 2054 }
 PadreSettings.focusEnabled = true
 PadreSettings.PAD2 = { base = 139 }
 PadreSettings.harm = { PAD1 = focusHarm, PAD3 = { base = 7000 } }
-events.scripts.OnEvent(events, "PLAYER_LOGIN")
+events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
 combat = true
 for _, mode in ipairs({ "solo", "party", "raid" }) do
     group = mode ~= "solo" and mode or nil
@@ -919,6 +1021,32 @@ for _, mode in ipairs({ "solo", "party", "raid" }) do
 end
 edge("PADLTRIGGER", false); edge("PADRTRIGGER", false)
 combat, group = false, "party"
+
+-- A face may already belong to a native binding when the first stick goes down.
+-- Adding or removing sticks must not make a still-held press fresh again.
+combat = true
+for _, releaseFirst in ipairs({ "PADLSTICK", "PADRSTICK" }) do
+    local releaseLast = releaseFirst == "PADLSTICK" and "PADRSTICK" or "PADLSTICK"
+    assert(edge("PAD1", true) == nil)
+    edge("PADLSTICK", true)
+    assert(edge("PAD1", true) == false, "pre-held native face cannot cast on first stick")
+    edge("PAD1", false)
+    assert(edge("PAD1", true) == "/cast [@player] Flash Heal(Rank 1)\n/stopspelltarget")
+    assert(edge("PAD1", true, "SHIFT-") == false, "repeat cannot cast after modifier handoff")
+    edge("PADRSTICK", true)
+    assert(edge("PAD1", true) == false, "adding second stick does not rearm held face")
+    edge("PAD1", false)
+    assert(edge("PAD1", true) == "/cast [@focus,help] Flash Heal(Rank 1); [@focus,harm] Renew(Rank 2)\n/stopspelltarget")
+    assert(edge("PAD1", true) == false, "focus press cannot repeat")
+    edge(releaseFirst, false)
+    assert(next(temporary) and edge("PAD1", true) == false, "first stick release cannot rearm held face")
+    edge(releaseLast, false)
+    assert(not next(temporary) and edge("PAD1", false) == nil, "final release returns face to native binding")
+    edge("PADLSTICK", true)
+    cast("player", 2061) -- Padre did not receive the face release; install snapshot saw it up.
+    edge("PADLSTICK", false)
+end
+combat = false
 
 local function blockedFocus(face)
     castFrame.attrs.type, castFrame.attrs.macrotext = "macro", "/cast [@focus,help] Renew(Rank 1)"
@@ -955,12 +1083,12 @@ buttons[indexes.PADLTRIGGER] = false
 edge("PADRSTICK", false); edge("PADLSTICK", false)
 
 PadreSettings.focusEnabled = false
-events.scripts.OnEvent(events, "PLAYER_LOGIN")
+events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
 edge("PADRSTICK", true); edge("PADLSTICK", true)
 blockedFocus() -- Directionless and both spells configured, but opt-in off.
 edge("PADLSTICK", false); edge("PADRSTICK", false)
 PadreSettings.focusEnabled = true
-events.scripts.OnEvent(events, "PLAYER_LOGIN")
+events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
 
 -- Live raid routing uses secure headers and waits for an unambiguous self header.
 local function header(id) return assert(inputFrame.refs[type(id) == "number" and "group" .. id or id]) end
@@ -1103,9 +1231,7 @@ assert(not next(temporary))
 -- Login in raid and party-to-raid transitions need no slash command.
 for _, scenario in ipairs({ "reload", "join", "combat join" }) do
     combat, group, roster[3] = false, scenario == "reload" and "raid" or "party", "Decayed Cain"
-    inputFrame, castFrame, events = loadAddon()
-    PadreSettings = { PAD1 = { base = 2061 } }
-    events.scripts.OnEvent(events, "PLAYER_LOGIN")
+    inputFrame, castFrame, events = loadAddon({ PAD1 = { base = 2061 } })
     input = snippet("self, button, down", inputFrame.attrs._onclick)
     if scenario ~= "reload" then
         assert(not inputFrame.refs.group1)

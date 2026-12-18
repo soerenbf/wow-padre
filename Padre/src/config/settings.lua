@@ -60,10 +60,19 @@ function config.isDebugEnabled()
     return type(PadreSettings) == "table" and PadreSettings.debugEnabled == true
 end
 
+function config.getReload()
+    local reload = C_UI and C_UI.Reload
+    if type(reload) == "function" then return reload end
+    if type(ReloadUI) == "function" then return ReloadUI end
+end
+
 function config.setDebugEnabled(enabled)
-    if InCombatLockdown() then return false end
+    if InCombatLockdown() then return false, "leave combat before changing debug mode." end
+    local reload = config.getReload()
+    if not reload then return false, "debug mode unchanged; UI reload is unavailable." end
     if type(PadreSettings) ~= "table" then PadreSettings = {} end
     PadreSettings.debugEnabled = enabled == true
+    reload()
     return true
 end
 

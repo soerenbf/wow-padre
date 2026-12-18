@@ -8,6 +8,8 @@ src/bindings/preview.lua
 src/raid.lua
 src/diagnostics/trace.lua
 src/config/settings.lua
+src/bindings/cast.lua
+src/diagnostics/bindings.lua
 src/bindings/routing.lua
 src/config/ui.lua
 src/commands.lua

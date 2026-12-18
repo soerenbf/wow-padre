@@ -25,6 +25,13 @@ end
 
 local bindings = { sticks = sticks, directions = directions, faces = faces, modifierPrefixes = modifierPrefixes, indexes = indexes }
 ns.bindings = bindings
+bindings.routes = {}
+
+function bindings.register(route)
+    local routes = assert(bindings.routes, "Padre: chord registration is closed")
+    assert(type(route) == "table", "Padre: invalid chord claim")
+    routes[#routes + 1] = route
+end
 
 function bindings.attachReleaseWatch(input, held, record)
     local releaseWatch = CreateFrame("Frame")
