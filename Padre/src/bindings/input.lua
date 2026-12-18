@@ -45,6 +45,8 @@ function bindings.attachReleaseWatch(input, held, record)
         local buttons = state and state.buttons
         if not buttons or buttons[indexes.PADLSTICK] ~= false or buttons[indexes.PADRSTICK] ~= false then return end
 
+        held:SetAttribute("release-watch-armed", nil)
+        held:SetAttribute("state-padre-release", "idle")
         -- Restricted ClearBindings uses ClearOverrideBindings on the same owner.
         ClearOverrideBindings(held)
         input:SetAttribute("PADLSTICK", false)

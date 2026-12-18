@@ -7,6 +7,22 @@ local function snippet(args, body)
     return assert(compile("return function(" .. args .. ")\n" .. body .. "\nend"))()
 end
 
+-- A driver look only writes on change; a state write can synchronously notify its handler.
+function RegisterStateDriver(frame, state, rule)
+    assert(not frame.driverLook and frame.template == "SecureHandlerStateTemplate")
+    local attribute = "state-" .. state
+    local run = snippet("self, stateid, newstate", frame:GetAttribute("_onstate-" .. state))
+    local write = frame.SetAttribute
+    function frame:SetAttribute(key, value)
+        write(self, key, value)
+        if key == attribute then run(self, state, value) end
+    end
+    function frame:driverLook()
+        if self:GetAttribute(attribute) ~= rule then self:SetAttribute(attribute, rule) end
+    end
+    frame:driverLook()
+end
+
 local indexes, buttons
 C_GamePad = { ButtonBindingToIndex = function(key)
     indexes[key] = #buttons + 1
@@ -709,6 +725,87 @@ for _, recovery in ipairs({ { "PADDUP", true }, { "PADDUP", false }, { "PAD1", t
 end
 SlashCmdList.PADRE("trace off")
 combat = false
+
+-- Secure watchdog: manual driver looks, not simulated client timing.
+do
+    combat = true
+    SlashCmdList.PADRE("trace on")
+    local owner = inputFrame.refs.held
+    local state = "state-padre-release"
+    local readPad = GetGamePadState
+    local samples, nested, unavailable = 0, false, false
+    GetGamePadState = function()
+        samples = samples + 1
+        if nested then
+            nested = false
+            owner:SetAttribute(state, "idle") -- Forced notification during the sample.
+        end
+        if not unavailable then return readPad() end
+    end
+    owner:driverLook()
+    assert(samples == 0, "idle watch does not read pad state")
+
+    edge("PADLSTICK", true)
+    edge("PADDUP", true); edge("PADDUP", false)
+    local before = samples
+    nested = true
+    owner:driverLook()
+    assert(samples == before + 1 and next(temporary), "sample once per driver look; L3 is still held")
+
+    buttons[indexes.PADLSTICK] = false -- Lost L3-up after L3+Up.
+    buttons[indexes.PADRSTICK] = nil
+    owner:driverLook()
+    assert(next(temporary) and inputFrame.attrs.PADLSTICK, "unknown R3 is not up")
+    buttons[indexes.PADRSTICK] = false
+    unavailable = true
+    owner:driverLook()
+    assert(next(temporary) and inputFrame.attrs.PADLSTICK, "missing snapshot is not a release")
+    unavailable = false
+    local echo
+    print = function(line) echo = line end
+    owner:driverLook()
+    print = originalPrint
+    local entry = PadreProofTrace[#PadreProofTrace]
+    assert(entry:find("watchdog-recovery overrides=off", 1, true) and echo == "Padre trace: " .. entry)
+    assert(not next(temporary) and not inputFrame.attrs.PADLSTICK and not inputFrame.attrs.PADRSTICK)
+    before = samples
+    owner:driverLook()
+    assert(samples == before and owner:GetAttribute(state) == "idle", "watchdog disarmed")
+    edge("PADLTRIGGER", true)
+    assert(edge("PAD1", true, "SHIFT-") == nil and edge("PADDUP", true) == nil,
+        "watchdog neither replays nor consumes the next input")
+    edge("PADLTRIGGER", false); edge("PADDUP", false)
+
+    edge("PADLSTICK", true); edge("PADRSTICK", true)
+    owner:driverLook()
+    assert(next(temporary) and inputFrame.attrs.PADLSTICK and inputFrame.attrs.PADRSTICK)
+    edge("PADLSTICK", false)
+    owner:driverLook()
+    assert(next(temporary) and inputFrame.attrs.PADRSTICK, "R3 still held")
+    buttons[indexes.PADRSTICK] = false -- Lost final R3-up.
+    owner:driverLook()
+    assert(not next(temporary) and not inputFrame.attrs.PADRSTICK, "watchdog rearms for a later chord")
+
+    edge("PADLSTICK", true)
+    before = samples
+    edge("PADLSTICK", false)
+    owner:driverLook()
+    assert(samples == before and not next(temporary) and owner:GetAttribute(state) == "idle",
+        "normal final release clears synchronously without any pad read")
+    assert(PadreProofTrace[#PadreProofTrace]:find("stick PADLSTICK up overrides=off", 1, true))
+
+    edge("PADLSTICK", true)
+    buttons[indexes.PADLSTICK] = false
+    assert(edge("PAD1", true) == false and not next(temporary) and owner:GetAttribute(state) == "idle",
+        "an intercepted edge before the tick still recovers and disarms the watchdog")
+    SlashCmdList.PADRE("trace off")
+    combat = false
+    edge("PADLSTICK", true)
+    buttons[indexes.PADLSTICK] = false
+    update(0.1)
+    assert(not next(temporary) and owner:GetAttribute(state) == "idle", "peace-only watch also disarms the watchdog")
+    GetGamePadState = readPad
+end
 
 -- Trigger-first and modifier changes must reach both stick edges, even without telemetry.
 inputFrame.CallMethod, castFrame.CallMethod = nil, nil

@@ -7,7 +7,7 @@ local routing = {}
 ns.routing = routing
 
 local input = CreateFrame("Button", "PadreProofInput", UIParent, "SecureHandlerClickTemplate")
-local held = CreateFrame("Frame", nil, UIParent, "SecureHandlerBaseTemplate")
+local held = CreateFrame("Frame", nil, UIParent, "SecureHandlerStateTemplate")
 local cast = CreateFrame("Button", "PadreProofCast", UIParent, "SecureActionButtonTemplate")
 input:RegisterForClicks("AnyDown", "AnyUp")
 cast:RegisterForClicks("AnyDown", "AnyUp")
@@ -39,17 +39,46 @@ local readPad = [=[
     local state = GetGamePadState and GetGamePadState()
     local pad = state and state.buttons
 ]=]
-local recoverOverrides = [=[
-    if (inputOwner:GetAttribute("PADLSTICK") or inputOwner:GetAttribute("PADRSTICK")) and pad
-        and pad[inputOwner:GetAttribute("index-PADLSTICK")] == false
-        and pad[inputOwner:GetAttribute("index-PADRSTICK")] == false then
+local bothSticksUp = [=[pad and pad[inputOwner:GetAttribute("index-PADLSTICK")] == false
+        and pad[inputOwner:GetAttribute("index-PADRSTICK")] == false]=]
+local disarmWatchdog = [=[
+        owner:SetAttribute("release-watch-armed", nil)
+        owner:SetAttribute("state-padre-release", "idle")
+]=]
+local clearOverrides = [=[
+        local owner = inputOwner:GetFrameRef("held")
+]=] .. disarmWatchdog .. [=[
         inputOwner:SetAttribute("PADLSTICK", false)
         inputOwner:SetAttribute("PADRSTICK", false)
-        inputOwner:GetFrameRef("held"):ClearBindings()
+        owner:ClearBindings()
+]=]
+local recoverOverrides = [=[
+    if (inputOwner:GetAttribute("PADLSTICK") or inputOwner:GetAttribute("PADRSTICK")) and
+        ]=] .. bothSticksUp .. [=[ then
+    ]=] .. clearOverrides .. [=[
         if inputOwner.CallMethod then inputOwner:CallMethod("record", "recovery", button .. " overrides=off") end
         return false
     end
 ]=]
+
+-- shortcut: cleanup waits for the next secure state-driver callback if the release is lost.
+SecureHandlerSetFrameRef(held, "input", input)
+held:SetAttribute("_onstate-padre-release", [=[
+    if newstate ~= "idle" or not self:GetAttribute("release-watch-armed") then return end
+    -- Consume the arm before sampling so a nested idle notification cannot sample again.
+    self:SetAttribute("release-watch-armed", nil)
+    local inputOwner = self:GetFrameRef("input")
+    if not (inputOwner:GetAttribute("PADLSTICK") or inputOwner:GetAttribute("PADRSTICK")) then return end
+]=] .. readPad .. [=[
+    if ]=] .. bothSticksUp .. [=[ then
+    ]=] .. clearOverrides .. [=[
+        if inputOwner.CallMethod then inputOwner:CallMethod("record", "watchdog-recovery", "overrides=off") end
+        return
+    end
+    self:SetAttribute("state-padre-release", "tick")
+    self:SetAttribute("release-watch-armed", true)
+]=])
+if RegisterStateDriver then RegisterStateDriver(held, "padre-release", "idle") end
 
 input:SetAttribute("_onclick", [=[
     local edge = down and "down" or "up"
@@ -84,8 +113,11 @@ input:SetAttribute("_onclick", [=[
                     owner:SetBindingClick(true, prefix .. face, faceTarget, face)
                 end
             end
+            owner:SetAttribute("release-watch-armed", true)
+            owner:SetAttribute("state-padre-release", "tick")
             if self.CallMethod then self:CallMethod("startReleaseWatch") end
         else
+        ]=] .. disarmWatchdog .. [=[
             owner:ClearBindings()
         end
     end
