@@ -763,6 +763,8 @@ for unit, card in pairs(cards) do
     local rangeFrame, mana = health.range, health.bars[1]
     assert(name.text == unitData.name and target.alphaInput[1] == unitData.compared)
     local range = rangeFrame.labels[1].alphaInput
+    local tint = rangeFrame.textures[1].alphaInput
+    assert(tint[1] == range[1] and tint[2] == 0 and tint[3] == 1)
     if unit == "player" then
         assert(rangeFrame.alphaInput[1] == false)
     else

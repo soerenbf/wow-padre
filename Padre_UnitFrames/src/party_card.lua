@@ -265,6 +265,9 @@ local function makeCard(parent, unit)
 
     local range = CreateFrame("Frame", nil, health)
     range:SetAllPoints(health)
+    local rangeTint = range:CreateTexture(nil, "ARTWORK")
+    rangeTint:SetAllPoints()
+    rangeTint:SetColorTexture(1, 0.05, 0.05, 0.38)
     local rangeText = makeLabel(range, "GameFontHighlightSmall", 9)
     rangeText:SetPoint("CENTER", range, "BOTTOM", 0, 19)
     rangeText:SetWidth(16)
@@ -326,6 +329,7 @@ local function makeCard(parent, unit)
         local inRange, checked = true, false
         if unit ~= "player" and status == "" then inRange, checked = UnitInRange(unit) end
         range:SetAlphaFromBoolean(checked, 1, 0)
+        rangeTint:SetAlphaFromBoolean(inRange, 0, 1)
         rangeText:SetAlphaFromBoolean(inRange, 0, 1)
     end
     card:SetScript("OnShow", function()
