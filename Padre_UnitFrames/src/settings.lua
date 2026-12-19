@@ -1,5 +1,6 @@
 local _, ns = ...
 local auras, preferences = ns.auras, ns.preferences
+if not auras then return end
 local DebuffMode, EmptySeats, HealthColor = ns.DebuffMode, ns.EmptySeats, ns.HealthColor
 local debuffModes = { DebuffMode.HARMFUL, DebuffMode.MINE, DebuffMode.OFF }
 local emptySeatModes = { EmptySeats.SHOW, EmptySeats.HIDE }

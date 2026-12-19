@@ -1,5 +1,6 @@
 local _, ns = ...
 local auras, seats = ns.auras, ns.seats
+if not auras then return end
 local modeNames = auras.modeNames
 
 SLASH_PADREUNITFRAMES1 = "/padreuf"

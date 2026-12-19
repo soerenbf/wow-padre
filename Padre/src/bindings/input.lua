@@ -1,5 +1,19 @@
 local _, ns = ...
 
+-- Snapshot the native UI mode at load, independently of controller input or connection.
+local gamepadUI = InputUtil and InputUtil.IsGamepadUIEnabled
+local getCVar = C_CVar and C_CVar.GetCVar or GetCVar
+local gamepadStyle = Enum and Enum.InputDeviceInterfaceType and Enum.InputDeviceInterfaceType.Gamepad
+if gamepadUI then
+    PadreGamepadUIDisabled = not gamepadUI()
+elseif getCVar and gamepadStyle then
+    local style = getCVar("InputDeviceInterfaceStyle")
+    PadreGamepadUIDisabled = style ~= nil and tonumber(style) ~= gamepadStyle
+else
+    PadreGamepadUIDisabled = false
+end
+if PadreGamepadUIDisabled then return end
+
 local sticks = { "PADLSTICK", "PADRSTICK" }
 local triggers = { "PADLTRIGGER", "PADRTRIGGER" }
 local directions = { "PADDUP", "PADDRIGHT", "PADDDOWN", "PADDLEFT" }

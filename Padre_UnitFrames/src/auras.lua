@@ -1,4 +1,5 @@
 local _, ns = ...
+if PadreGamepadUIDisabled then return end
 local auras = {}
 ns.auras = auras
 

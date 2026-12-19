@@ -1,5 +1,6 @@
 local _, ns = ...
 local auras, preferences = ns.auras, ns.preferences
+if not auras then return end
 local cardSize, gap, pitch, crossSize
 local seats = {
     { "player", 0, -1 }, { "party1", 0, 0, "up" }, { "party2", 1, -1, "right" },

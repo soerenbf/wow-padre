@@ -1,5 +1,6 @@
 local _, ns = ...
 local commands = ns.commands
+if not commands then return end
 local trace = ns.trace
 local stopPreviewTrace
 

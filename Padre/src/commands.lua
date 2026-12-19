@@ -1,4 +1,5 @@
 local _, ns = ...
+if PadreGamepadUIDisabled then return end
 local ui, routing = ns.configUI, ns.routing
 local commands, handlers = {}, {}
 ns.commands = commands

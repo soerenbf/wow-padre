@@ -96,6 +96,10 @@ function CreateFrame(_, name, parent, template)
     function frame:SetSize(...) self.size = { ... } end
     function frame:SetNormalTexture(texture) self.icon = texture end
     function frame:SetHighlightTexture(...) end
+    function frame:CreateTexture()
+        return { SetPoint = function() end, SetSize = function() end,
+            SetTexture = function(texture, value) texture.value = value end }
+    end
     function frame:SetFrameStrata(...) end
     function frame:SetBackdrop(...) end
     function frame:SetMovable(...) end
@@ -195,6 +199,22 @@ function C_Spell.GetSpellSubtext(id)
     return spells[id] and spells[id][2]
 end
 function C_Spell.IsSpellDataCached(id) return id ~= 7001 end
+
+-- A disabled native UI must not start either addon's runtime, even with controller APIs present.
+do
+    InputUtil = { IsGamepadUIEnabled = function() return false end }
+    frames, allFrames = {}, {}
+    for _, addon in ipairs({ "Padre", "Padre_UnitFrames" }) do
+        local namespace = {}
+        for line in io.lines(addon .. "/" .. addon .. ".toc") do
+            local file = line:match("^(%S+%.lua)$")
+            if file then assert(loadfile(addon .. "/" .. file))(addon, namespace) end
+        end
+    end
+    assert(#allFrames == 0 and not PadreUnitFramesAuras and not PadreGetRaidSeatSnapshot)
+    assert(not SlashCmdList.PADRE and not SlashCmdList.PADREUNITFRAMES)
+    InputUtil.IsGamepadUIEnabled = function() return true end
+end
 
 local function loadAddon(savedSettings, savedTrace, extraRoute)
     indexes, buttons = {}, {}
@@ -313,6 +333,20 @@ GameTooltip = tip
 function tip:SetOwner(owner) self.owner = owner end
 function tip:IsOwned(owner) return self.owner == owner end
 function tip:SetText(text) self.text = text end
+function tip:AddLine() end
+function C_Spell.GetSpellTexture(value)
+    local name = C_Spell.GetSpellName(value)
+    return name and "icon:" .. name
+end
+
+local cursorKind, cursorID, cleared = "spell", 2061, false
+function GetCursorInfo() return cursorKind, 4, "spell", cursorID end
+function ClearCursor() cleared = true end
+local function dropSpell(slot, id)
+    cursorID, cleared = id, false
+    slot.scripts.OnReceiveDrag(slot)
+    assert(cleared)
+end
 function tip:Show() self.shown = true end
 function tip:Hide() self.shown = false end
 
@@ -320,10 +354,14 @@ function tip:Hide() self.shown = false end
 SlashCmdList.PADRE("")
 local window = assert(frames.PadreSettingsWindow)
 assert(not frames.PadreUnitFramesDebuffDropdown and not PadreUnitFramesSettings, "standalone Padre keeps the original editor")
-local dropField = window.boxes.PAD1.base
-local harmField = window.harmBoxes.PAD1.base
+local dropField = window.slots.PAD1.base
+local harmField = window.harmSlots.PAD1.base
 assert(window.highestRank:GetChecked() and not window.focusEnabled:GetChecked())
-assert(dropField:GetText() == "2061" and harmField:GetText() == "")
+assert(dropField.spell == 2061 and dropField.spellIcon.value == "icon:Flash Heal")
+assert(harmField.spell == nil and harmField.spellIcon.value == nil)
+dropField.scripts.OnEnter(dropField)
+assert(tip.shown and tip.text == "Flash Heal")
+dropField.scripts.OnLeave(dropField)
 do
     local debug = window.debugEnabled
     local tabs = {}
@@ -345,7 +383,7 @@ do
     assert(not PadreProofTrace and reloads == 0, "shortcuts default off")
     edge("PADLSTICK", false); edge("PADRSTICK", false)
 
-    dropField:SetText("Renew")
+    dropSpell(dropField, 139)
     tabs.Debug.scripts.OnClick()
     assert(debug.parent.shown and not dropField.parent.shown)
     combat = true
@@ -366,7 +404,7 @@ do
     end
     ReloadUI = function() reloads = reloads + 10 end
     debug:SetChecked(true); debug.scripts.OnClick(debug)
-    assert(reloads == 1 and not inputFrame.dispatchDirection and dropField:GetText() == "Renew")
+    assert(reloads == 1 and not inputFrame.dispatchDirection and dropField.spell == "Renew")
     inputFrame, castFrame, events = loadAddon(PadreSettings, PadreProofTrace)
     input = snippet("self, button, down", inputFrame.attrs._onclick)
     assert(inputFrame.attrs["direction-route-PADDUP"] and inputFrame.attrs["direction-route-PADDDOWN"] and inputFrame.dispatchDirection)
@@ -375,8 +413,8 @@ do
     SlashCmdList.PADRE("settings")
     window = assert(frames.PadreSettingsWindow)
     debug = window.debugEnabled
-    dropField = window.boxes.PAD1.base
-    assert(debug:GetChecked() and dropField:GetText() == "2061")
+    dropField = window.slots.PAD1.base
+    assert(debug:GetChecked() and dropField.spell == 2061)
     reloads, C_UI.Reload = 0, primaryReload
 
     edge("PADDUP", true)
@@ -431,7 +469,7 @@ do
     input = snippet("self, button, down", inputFrame.attrs._onclick)
     SlashCmdList.PADRE("settings")
     window = assert(frames.PadreSettingsWindow)
-    dropField, harmField = window.boxes.PAD1.base, window.harmBoxes.PAD1.base
+    dropField, harmField = window.slots.PAD1.base, window.harmSlots.PAD1.base
     assert(PadreSettings.debugEnabled == false and not window.debugEnabled:GetChecked())
     local savedTrace = PadreProofTrace
     edge("PADLSTICK", true); edge("PADRSTICK", true)
@@ -441,29 +479,25 @@ do
     assert(PadreProofTrace == savedTrace and reloads == 21)
     PadreProofTrace, ReloadUI = nil, nil
 end
-local cursorKind, cleared = "item", false
-function GetCursorInfo() return cursorKind, 4, "spell", 2061 end
-function ClearCursor() cleared = true end
-local previous = dropField:GetText()
+cursorKind, cleared = "item", false
+local previous = dropField.spell
 dropField.scripts.OnReceiveDrag(dropField)
-assert(dropField:GetText() == previous and not cleared)
+assert(dropField.spell == previous and not cleared)
 cursorKind = "spell"
-dropField.scripts.OnReceiveDrag(dropField)
-assert(dropField:GetText() == "Flash Heal" and cleared, "save the unranked name")
+dropSpell(dropField, 2061)
+assert(dropField.spell == "Flash Heal" and dropField.spellIcon.value == "icon:Flash Heal", "preview unsaved spell name")
 window.highestRank:SetChecked(false)
-cleared = false
-dropField.scripts.OnReceiveDrag(dropField)
-assert(dropField:GetText() == "2061" and cleared, "unchecked drop stores the exact rank ID")
-cleared = false
-harmField.scripts.OnReceiveDrag(harmField)
-assert(harmField:GetText() == "2061" and cleared, "harm accepts exact-rank drops while disabled")
+dropSpell(dropField, 2061)
+assert(dropField.spell == 2061, "unchecked drop stores the exact rank ID")
+dropSpell(harmField, 2061)
+assert(harmField.spell == 2061, "harm accepts exact-rank drops while disabled")
 local save
 for _, frame in ipairs(allFrames) do if frame.parent == dropField.parent and frame.text == "Save" then save = frame end end
 assert(save)
 local names = { "PAD1", "PAD2", "PAD3", "PAD4" }
 local layerNames = { "base", "L2", "R2", "both" }
 for i, face in ipairs(names) do
-    for j, layer in ipairs(layerNames) do window.boxes[face][layer]:SetText(tostring(1000 + i * 10 + j)) end
+    for j, layer in ipairs(layerNames) do dropSpell(window.slots[face][layer], 1000 + i * 10 + j) end
 end
 window.focusEnabled:SetChecked(true)
 combat = true
@@ -483,21 +517,24 @@ for i, face in ipairs(names) do
         assert(castFrame.attrs["spell-" .. face .. "-" .. layer] == spellToken(spells[value]))
     end
 end
--- Clearing a field persists a blank and clears its protected attribute.
+-- Clearing a slot persists a blank and clears its protected attribute.
+PadreSettings.harm.PAD2 = { L2 = "Renew; /cast Heal" }
 SlashCmdList.PADRE("settings")
-assert(window.boxes.PAD4.both:GetText() == "1044")
-assert(window.harmBoxes.PAD1.base:GetText() == "2061" and not window.focusEnabled:GetChecked())
+assert(window.slots.PAD4.both.spell == 1044)
+assert(window.harmSlots.PAD1.base.spell == 2061 and not window.focusEnabled:GetChecked())
 assert(PadreSettings.highestRankOnDrop == false and not window.highestRank:GetChecked())
+assert(window.harmSlots.PAD2.L2.spellIcon.value == "Interface\\Icons\\INV_Misc_QuestionMark")
 window.focusEnabled:SetChecked(true)
-window.harmBoxes.PAD2.L2:SetText("Renew; /cast Heal")
-window.boxes.PAD4.both:SetText("  ")
+local clearSlot = window.slots.PAD4.both
+clearSlot.scripts.OnClick(clearSlot, "RightButton")
+assert(clearSlot.spellIcon.value == nil and PadreSettings.PAD4.both == 1044)
 save.scripts.OnClick()
 assert(PadreSettings.PAD4.both == nil and castFrame.attrs["spell-PAD4-both"] == nil)
 assert(PadreSettings.focusEnabled and castFrame.attrs["focus-enabled"] == true)
 assert(PadreSettings.harm.PAD2.L2 == "Renew; /cast Heal" and castFrame.attrs["harm-spell-PAD2-L2"] == nil)
 SlashCmdList.PADRE("settings")
-assert(window.focusEnabled:GetChecked() and window.harmBoxes.PAD2.L2:GetText() == "Renew; /cast Heal")
-window.harmBoxes.PAD1.base:SetText(" ")
+assert(window.focusEnabled:GetChecked() and window.harmSlots.PAD2.L2.spell == "Renew; /cast Heal")
+harmField.scripts.OnClick(harmField, "RightButton")
 save.scripts.OnClick()
 assert(PadreSettings.harm.PAD1.base == nil and castFrame.attrs["harm-spell-PAD1-base"] == nil)
 -- Reapplying saved settings after combat replaces stale protected values, including cleared slots.
@@ -583,10 +620,11 @@ for _, binding in ipairs({ "Unknown", "Renew(Rank 99)", "Renew; Flash Heal", "[@
     events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
     cast(false)
 end
-dropField:SetText("Renew\n/cast Flash Heal")
+PadreSettings.PAD1.base = "Renew\n/cast Flash Heal"
+SlashCmdList.PADRE("settings")
 save.scripts.OnClick()
 castFrame.attrs.type, castFrame.attrs.macrotext = "macro", "/cast [@player] Renew"
-cast(false) -- Invalid edit cannot arm or reuse a macro, even after stale state.
+cast(false) -- Invalid saved spell cannot arm or reuse a macro, even after stale state.
 PadreSettings = { PAD1 = { base = 2061, L2 = 139, R2 = 2054, both = 17 } }
 events.scripts.OnEvent(events, "PLAYER_REGEN_ENABLED")
 edge("PADLSTICK", false)
@@ -1414,10 +1452,11 @@ for _, frame in ipairs(allFrames) do
     end
 end
 assert(tabs.Bindings and tabs["Unit Frames"] and tabs.Debug and tabSave and close and move and solo and replace)
-local helpDraft, harmDraft = tabWindow.boxes.PAD1.base, tabWindow.harmBoxes.PAD1.base
+local helpDraft, harmDraft = tabWindow.slots.PAD1.base, tabWindow.harmSlots.PAD1.base
 local focus = not tabWindow.focusEnabled:GetChecked()
-helpDraft:SetText("139")
-harmDraft:SetText("2061")
+tabWindow.highestRank:SetChecked(false)
+dropSpell(helpDraft, 139)
+dropSpell(harmDraft, 2061)
 tabWindow.focusEnabled:SetChecked(focus)
 tabs["Unit Frames"].scripts.OnClick()
 assert(dropdown.parent.shown and not tabSave.parent.shown and dropdown.text == "All harmful")
@@ -1425,7 +1464,7 @@ assert(move.parent == dropdown.parent)
 move.scripts.OnClick()
 assert(moveRequests == 1 and move.text == "Lock" and tabWindow.shown and dropdown.parent.shown, "Move must leave settings open")
 tabs.Bindings.scripts.OnClick()
-assert(tabSave.parent.shown and helpDraft:GetText() == "139" and harmDraft:GetText() == "2061"
+assert(tabSave.parent.shown and helpDraft.spell == 139 and harmDraft.spell == 2061
     and tabWindow.focusEnabled:GetChecked() == focus, "Move must preserve unsaved binding drafts")
 assert(not applied and PadreSettings == bindingSettings, "Move must not save bindings")
 assert(not editing and move.text == "Move" and moveRequests == 1, "switching tabs must cancel without locking")
@@ -1443,7 +1482,7 @@ toggleMoveResult = false
 move.scripts.OnClick()
 assert(moveRequests == 5 and move.text == "Move" and tabWindow.shown)
 toggleMoveResult = true
-assert(helpDraft:GetText() == "139" and harmDraft:GetText() == "2061" and tabWindow.focusEnabled:GetChecked() == focus
+assert(helpDraft.spell == 139 and harmDraft.spell == 2061 and tabWindow.focusEnabled:GetChecked() == focus
     and not applied and PadreSettings == bindingSettings, "Lock and interruption must preserve binding drafts")
 dropdown.initialize()
 assert(#options == 3 and options[1].text == "All harmful" and options[1].checked)
@@ -1510,11 +1549,8 @@ checkWindowCancels(function()
 end)
 tabs.Bindings.scripts.OnClick()
 assert(tabSave.parent.shown and not dropdown.parent.shown)
-local box = tabWindow.boxes.PAD1.base
-box.scripts.OnEscapePressed(box)
-assert(not tabWindow.shown)
-uiNamespace.configUI.showSettings(function() error("unexpected callback") end)
-tabWindow.boxes.PAD1.base:SetText("139")
+tabWindow.highestRank:SetChecked(false)
+dropSpell(tabWindow.slots.PAD1.base, 139)
 local savedPosition = { x = 140, y = -170 }
 PadreUnitFramesSettings.position = savedPosition
 tabSave.scripts.OnClick()

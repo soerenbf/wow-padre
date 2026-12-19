@@ -5,21 +5,28 @@ if not bindings then return end
 local ui = {}
 ns.configUI = ui
 
-local function receiveSpell(box, highestRank)
+local function setSlotSpell(slot, value)
+    if type(value) ~= "number" and (type(value) ~= "string" or not value:find("%S")) then value = nil end
+    slot.spell = value
+    local identifier = tonumber(value) or value
+    local texture = identifier and C_Spell and C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(identifier)
+    slot.spellIcon:SetTexture(texture or (value and "Interface\\Icons\\INV_Misc_QuestionMark" or nil))
+end
+
+local function receiveSpell(slot, highestRank)
     local kind, id, bookType, spellID = GetCursorInfo()
     if kind ~= "spell" then return end
     -- With a spellbook payload, the second value is a book slot, not a spell ID.
     id = spellID or (not bookType and id)
     if type(id) ~= "number" or id <= 0 then return end
-    local value = tostring(id)
+    local value = id
     if highestRank then
         local name = C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(id)
         if not name and GetSpellInfo then name = GetSpellInfo(id) end
         if not name or name == "" then return end
         value = name
     end
-    box:SetText(value)
-    box:ClearFocus()
+    setSlotSpell(slot, value)
     ClearCursor()
 end
 
@@ -34,33 +41,63 @@ local function addCheckbox(window, y, text)
 end
 
 local function buildSpellGrid(window, parent)
-    window.boxes, window.harmBoxes = {}, {}
+    local firstColumn, columnSpacing = 245, 128
+    window.slots, window.harmSlots = {}, {}
     for column in ipairs(config.layers) do
         local label = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        label:SetPoint("TOPLEFT", 145 + (column - 1) * 165, -78)
+        label:SetPoint("TOP", parent, "TOPLEFT", firstColumn + (column - 1) * columnSpacing, -78)
         label:SetText(({ "Base", "L2", "R2", "L2 + R2" })[column])
     end
     for row, face in ipairs(bindings.faces) do
         local label = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        label:SetPoint("TOPLEFT", 30, -111 - (row - 1) * 70)
+        label:SetPoint("TOPLEFT", 120, -111 - (row - 1) * 70)
         label:SetText(({ "A", "B", "X", "Y" })[row])
-        window.boxes[face], window.harmBoxes[face] = {}, {}
-        for kind, boxes in ipairs({ window.boxes, window.harmBoxes }) do
+        window.slots[face], window.harmSlots[face] = {}, {}
+        for kind, slots in ipairs({ window.slots, window.harmSlots }) do
             local kindLabel = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            kindLabel:SetPoint("TOPLEFT", 55, -108 - (row - 1) * 70 - (kind - 1) * 30)
+            kindLabel:SetPoint("TOPLEFT", 145, -108 - (row - 1) * 70 - (kind - 1) * 30)
             kindLabel:SetText(kind == 1 and "Help" or "Harm")
             for column, layer in ipairs(config.layers) do
-                local box = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
-                box:SetSize(140, 24)
-                box:SetPoint("TOPLEFT", 145 + (column - 1) * 165, -102 - (row - 1) * 70 - (kind - 1) * 30)
-                box:SetAutoFocus(false)
-                box:SetScript("OnReceiveDrag", function(self) receiveSpell(self, window.highestRank:GetChecked()) end)
-                box:SetScript("OnEscapePressed", function(self)
-                    self:ClearFocus()
-                    window:Hide()
+                local slot = CreateFrame("Button", nil, parent)
+                slot:SetSize(26, 26)
+                slot:SetPoint("TOP", parent, "TOPLEFT", firstColumn + (column - 1) * columnSpacing, -102 - (row - 1) * 70 - (kind - 1) * 30)
+                local border = slot:CreateTexture(nil, "BACKGROUND")
+                border:SetTexture("Interface\\Buttons\\UI-Quickslot2")
+                border:SetPoint("CENTER")
+                border:SetSize(38, 38) -- The visible border is inset within the texture.
+                slot.spellIcon = slot:CreateTexture(nil, "ARTWORK")
+                slot.spellIcon:SetPoint("TOPLEFT", 2, -2)
+                slot.spellIcon:SetPoint("BOTTOMRIGHT", -2, 2)
+                slot:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+                slot:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+                local function drop(self) receiveSpell(self, window.highestRank:GetChecked()) end
+                slot:SetScript("OnReceiveDrag", drop)
+                slot:SetScript("OnClick", function(self, button)
+                    if button == "RightButton" then setSlotSpell(self, nil) else drop(self) end
                 end)
-                box:SetScript("OnEnterPressed", box.ClearFocus)
-                boxes[face][layer] = box
+                slot:SetScript("OnEnter", function(self)
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                    local value = self.spell
+                    if value then
+                        local id = tonumber(value)
+                        local name = id and C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(id)
+                        local rank = name and C_Spell.GetSpellSubtext and C_Spell.GetSpellSubtext(id)
+                        GameTooltip:SetText(name or tostring(value))
+                        if id and name then
+                            GameTooltip:AddLine((rank and rank ~= "" and rank .. " · " or "") .. "Spell ID: " .. id)
+                        end
+                        GameTooltip:AddLine("Right-click to clear")
+                    else
+                        GameTooltip:SetText("Drop a spell here")
+                    end
+                    GameTooltip:Show()
+                end)
+                local function hideTooltip(self)
+                    if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+                end
+                slot:SetScript("OnLeave", hideTooltip)
+                slot:SetScript("OnHide", hideTooltip)
+                slots[face][layer] = slot
             end
         end
     end
@@ -72,10 +109,8 @@ local function readForm(window)
     for _, face in ipairs(bindings.faces) do
         settings[face], settings.harm[face] = {}, {}
         for _, layer in ipairs(config.layers) do
-            for _, pair in ipairs({ { window.boxes, settings }, { window.harmBoxes, settings.harm } }) do
-                local text = pair[1][face][layer]:GetText():match("^%s*(.-)%s*$")
-                if text ~= "" then pair[2][face][layer] = tonumber(text) or text end
-            end
+            settings[face][layer] = window.slots[face][layer].spell
+            settings.harm[face][layer] = window.harmSlots[face][layer].spell
         end
     end
     return settings
@@ -85,10 +120,10 @@ local function refreshForm(window)
     for _, face in ipairs(bindings.faces) do
         for _, layer in ipairs(config.layers) do
             local value = type(PadreSettings) == "table" and type(PadreSettings[face]) == "table" and PadreSettings[face][layer]
-            window.boxes[face][layer]:SetText(value and tostring(value) or "")
+            setSlotSpell(window.slots[face][layer], value or nil)
             local harm = type(PadreSettings) == "table" and type(PadreSettings.harm) == "table"
                 and type(PadreSettings.harm[face]) == "table" and PadreSettings.harm[face][layer]
-            window.harmBoxes[face][layer]:SetText(harm and tostring(harm) or "")
+            setSlotSpell(window.harmSlots[face][layer], harm or nil)
         end
     end
     window.focusEnabled:SetChecked(type(PadreSettings) == "table" and PadreSettings.focusEnabled == true)
@@ -181,7 +216,7 @@ local function createWindow(applySettings)
     title:SetText("Bindings")
     local help = body:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     help:SetPoint("TOP", 0, -48)
-    help:SetText("Spell name or ID; blank disables binding. Save outside combat.")
+    help:SetText("Drag spells from the spellbook. Right-click to clear. Save outside combat.")
     window.focusEnabled = addCheckbox(body, 90, "Enable focus casting")
     window.highestRank = addCheckbox(body, 62, "Use highest known rank for dropped spells (unchecked: exact rank)")
     buildSpellGrid(window, body)
